@@ -353,7 +353,7 @@
             @"rows" : @[ @10 ],
             @"footer" : GS_BACKUP_HELP
         }];
-    [groups addObject:@{@"title" : GSL(@"Queue management"), @"rows" : @[ @8, @9 ]}];
+    [groups addObject:@{@"title" : GSL(@"Queue management"), @"rows" : @[ @8, @20, @9, @21 ]}];
     if (GSIsGooglePhotos())
         [groups addObject:@{
             @"title" : GSL(@"Diagnostics"),
@@ -524,7 +524,9 @@
             GSL(@"Show unlimited storage"),
             GSL(@"Choose album"),
             GSL(@"Stop preparing"),
-            @"Google Photos · Liquid Glass"
+            @"Google Photos · Liquid Glass",
+            GSL(@"Clear failed uploads"),
+            GSL(@"Clear all tasks")
         ];
         NSArray *icons = @[
             @"photo",
@@ -546,7 +548,9 @@
             @"cloud",
             @"rectangle.stack",
             @"stop.circle",
-            @"rectangle.bottomhalf.inset.filled"
+            @"rectangle.bottomhalf.inset.filled",
+            @"xmark.circle",
+            @"trash.circle"
         ];
         cell.textLabel.text = titles[control];
         cell.imageView.image = [UIImage systemImageNamed:icons[control]];
@@ -585,7 +589,7 @@
             cell.detailTextLabel.text = self.accounts[@"selected"];
         if (control == 13)
             cell.detailTextLabel.text = GSL(@"Check the connection for the signed-in account");
-        if (control == 7)
+        if (control == 7 || control == 21)
             cell.textLabel.textColor = UIColor.systemRedColor;
         if ((control >= 3 && control <= 5) || control == 10 || control == 11 || control == 16 ||
             control == 19) {
@@ -940,6 +944,27 @@
                                         }]];
     [self sheet:a];
 }
+- (void)confirmQueueClear:(BOOL)all {
+    NSString *title = all ? GSL(@"Clear all tasks") : GSL(@"Clear failed uploads");
+    UIAlertController *a = [UIAlertController
+        alertControllerWithTitle:title
+                         message:all ? GSL(@"Stop current uploads and remove every queued, failed "
+                                           @"and completed task with its prepared files? Items "
+                                           @"already saved in Google Photos stay there.")
+                                     : GSL(@"Remove all failed uploads and their prepared files? "
+                                           @"They can no longer be retried.")
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction
+                     actionWithTitle:title
+                               style:UIAlertActionStyleDestructive
+                             handler:^(UIAlertAction *action) {
+                                 [self request:@{@"op" : all ? @"clear_all" : @"clear_failed"}];
+                             }]];
+    [a addAction:[UIAlertAction actionWithTitle:GSL(@"Cancel")
+                                          style:UIAlertActionStyleCancel
+                                        handler:nil]];
+    [self sheet:a];
+}
 - (void)accountAction:(BOOL)remove {
     UIAlertController *a = [UIAlertController
         alertControllerWithTitle:remove ? GSL(@"Remove account") : GSL(@"Destination account")
@@ -1017,6 +1042,8 @@
             return; // Use the visible switch; no hidden value cycling.
         if (control == 6 || control == 7)
             [self accountAction:control == 7];
+        else if (control == 20 || control == 21)
+            [self confirmQueueClear:control == 21];
         else
             [self request:@{@"op" : control == 8 ? @"retry_failed" : @"clear_completed"}];
     } else if (path.section == self.queueSection && path.row < self.jobs.count) {

@@ -11,7 +11,7 @@ func roleAllowed(role, op string) bool {
 	switch op {
 	case "conditions":
 		return role == "daemon"
-	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed":
+	case "upload_summary", "job", "ping", "list", "accounts", "options", "retry", "cancel", "clear_completed", "retry_failed", "clear_failed", "clear_all":
 		return role == "photos" || role == "googlephotos" || role == "settings"
 	case "begin", "append", "seal":
 		return role == "photos" || role == "googlephotos"
@@ -105,20 +105,14 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		}
 		return e.begin(r, role)
 	case "clear_completed":
-		next := e.state.Jobs[:0]
-		for _, j := range e.state.Jobs {
-			if j.State == "completed" || j.State == "cancelled" {
-				delete(e.jobsByID, j.ID)
-			} else {
-				next = append(next, j)
-			}
+		return nil, e.removeJobs(func(j *Job) bool { return j.State == "completed" || j.State == "cancelled" })
+	case "clear_failed":
+		return nil, e.removeJobs(func(j *Job) bool { return j.State == "failed" })
+	case "clear_all":
+		for _, c := range e.active {
+			c()
 		}
-		if len(next) == len(e.state.Jobs) {
-			return nil, nil
-		}
-		clear(e.state.Jobs[len(next):]) // Release removed jobs held by the backing array.
-		e.state.Jobs = next
-		return nil, e.save()
+		return nil, e.removeJobs(func(*Job) bool { return true })
 	case "retry_failed":
 		changed := false
 		for _, j := range e.state.Jobs {
@@ -173,4 +167,32 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		return nil, e.save()
 	}
 	return nil, errRequest
+}
+
+func (e *Engine) removeJobs(match func(*Job) bool) error {
+	next := e.state.Jobs[:0]
+	var removed []string
+	for _, j := range e.state.Jobs {
+		if match(j) {
+			removed = append(removed, j.ID)
+		} else {
+			next = append(next, j)
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	clear(e.state.Jobs[len(next):]) // Release removed jobs held by the backing array.
+	e.state.Jobs = next
+	for _, id := range removed {
+		delete(e.jobsByID, id)
+		delete(e.importHashes, id)
+	}
+	if err := e.save(); err != nil {
+		return err
+	}
+	for _, id := range removed {
+		_ = os.RemoveAll(e.jobDir(id))
+	}
+	return nil
 }
