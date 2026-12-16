@@ -105,6 +105,7 @@ See the full [Jailed Installation Guide](docs/jailed.md) for detailed walkthroug
 
 > [!NOTE]
 > - **Sideloaded (Jailed) builds**: Uploading occurs while Google Photos is active in the foreground. Keep the app open while uploading.
+> - **Screen during uploads**: While Google Photos is in the foreground with uploads or an album import running, the screen does not auto-lock. Turn on **Auto-dim screen** under **Google Photos integration** to lower the brightness and cover the screen with black after 30 seconds without touches; tap anywhere to wake.
 > - **Jailbroken builds**: Once media is staged into the queue, the background daemon handles the upload even if you close Google Photos.
 
 ---

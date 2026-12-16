@@ -134,5 +134,8 @@
   "Upload all accessible photos and videos": "Tải lên tất cả ảnh và video có thể truy cập",
   "Add %lu items to the queue? Originals are prepared one at a time. Keep the app open.": "Thêm %lu mục vào hàng đợi? Các bản gốc được chuẩn bị lần lượt. Hãy giữ ứng dụng mở.",
   "No accessible photos in this album. Check photo permissions.": "Không có ảnh nào có thể truy cập trong album này. Kiểm tra quyền đối với ảnh.",
-  "Developer": "Nhà phát triển"
+  "Developer": "Nhà phát triển",
+  "Auto-dim screen": "Tự động làm tối màn hình khi sao lưu",
+  "While uploads run, lower the brightness and cover the screen with black after 30 seconds without touches. Tap anywhere to wake.": "Trong khi tải lên, giảm độ sáng và phủ màn hình màu đen sau 30 giây không chạm. Chạm vào bất kỳ đâu để đánh thức.",
+  "Backing up · Tap anywhere to wake": "Đang sao lưu · Chạm vào bất kỳ đâu để đánh thức"
 }
