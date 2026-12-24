@@ -10,7 +10,7 @@ Gunshot は、Google フォトのバージョン番号（`CFBundleShortVersionSt
 
 1. **バージョン固定の完全撤廃 (`Shared/GSPhotosCompatibility.h`, `UI/GSPhotosGlass.m`)**
    - `CFBundleShortVersionString` の文字列比較や許可リストは一切行わず、ホスト実行バイナリ識別（`CFBundleExecutable == "GooglePhotos"`）と各機能の実行時 ABI 契約のみで有効可否を判定します。
-   - iOS 26 Liquid Glass (`GSPhotosGlass`) もバージョン番号ではなく `PHSTabBarController` / `PHSSegmentedControl` / `M3CButton` / `UITab` の実在契約を検証し、非対応環境では `IgnoreSolariumOptOut` を自動解除します。
+   - Liquid Glass UI (`GSPhotosGlass` / `GSPhotosGlassVisibilityGuard`) は **iOS 26 以降限定** とし、上限なしの最小フロア（`< 7.92` の旧 iOS 17 SDK 世代 `7.20.2` 等のみ `UIApplicationMain` 前に除外、`7.92+` / `8.4+` / 将来版はすべて通過）と実行時 ABI 契約（`PHSTabBarController` / `PHSSegmentedControl` / `M3CButton` / `UITab`）の両方で安全に保護します。
 
 2. **正規化 ABI トークン照合 (`GSPhotosEncodingMatches`)**
    - Objective-C メソッドの型エンコーディング比較において、フレームサイズ・引数スタックオフセット（`v36@0:8...` 等）、型修飾子（`r`, `n`, `o` 等）、埋め込みクラス名注釈（`@"GMUUploadAsset"` → `@"GMUAssetPayload"` 等）、拡張ブロック型ペイロード（`@?<v@?...>`）の差異を吸収しつつ、レジスタ境界に関わるスカラ／オブジェクト／構造体／ブロック区分（`q` vs `@`、`C` vs `B`、`{CGSize=dd}` 等）は厳密に検証します。

@@ -128,6 +128,22 @@ static BOOL GSPhotosGlassSupportedOS(void) {
         return YES;
     return NO;
 }
+// Lower-bound guard only (no upper cap): pre-7.92 builds such as 7.20.2 were
+// compiled against the iOS 17 SDK without the floating bottom bar, so reject
+// numeric versions < 7.92 before UIApplicationMain consumes IgnoreSolariumOptOut,
+// while allowing 7.92+, 8.4+, 9.x+ and custom non-numeric sideload strings.
+static BOOL GSPhotosGlassVersionBelowMinimumFloor(void) {
+    id raw = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if (![raw isKindOfClass:NSString.class] || ![raw length])
+        return NO;
+    NSString *version = raw;
+    NSRange match = [version rangeOfString:@"^[0-9]+(\\.[0-9]+)+"
+                                   options:NSRegularExpressionSearch];
+    if (match.location == NSNotFound)
+        return NO;
+    NSString *numeric = [version substringWithRange:match];
+    return [numeric compare:@"7.92" options:NSNumericSearch] == NSOrderedAscending;
+}
 static id GSGet(id object, NSString *name) {
     if (!object || !GSPhotosHasMethod(object_getClass(object), name, "@@:"))
         return nil;
@@ -148,7 +164,8 @@ BOOL GSPhotosGlassEnabled(void) {
 static NSString *GSUnavailableReason(void);
 
 static BOOL GSPhotosGlassRuntimeSupportedAtBoot(void) {
-    if (!GSPhotosGlassSupportedOS() || !GSPhotosHostSupported())
+    if (!GSPhotosGlassSupportedOS() || !GSPhotosHostSupported() ||
+        GSPhotosGlassVersionBelowMinimumFloor())
         return NO;
     // If host classes are already loaded, verify the exact runtime ABI contract;
     // otherwise allow boot flag setup and re-verify on the main queue once loaded.
@@ -181,6 +198,8 @@ static NSString *GSUnavailableReason(void) {
     if (@available(iOS 26.0, *)) {
         if (!GSPhotosHostSupported())
             return @"unsupported_host";
+        if (GSPhotosGlassVersionBelowMinimumFloor())
+            return @"requires_photos_7_92";
         for (NSArray *entry in @[
                  @[ @"PHSTabBarController", @"viewDidLayoutSubviews", @"v@:" ],
                  @[ @"PHSTabBarController", @"floatingBottomTabBar", @"@@:" ],
