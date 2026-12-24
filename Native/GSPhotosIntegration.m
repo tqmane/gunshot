@@ -590,21 +590,15 @@ static id GSCorrectedInitText(id text, NSString *key) {
         GSCorrectingInit = NO;
     }
 }
-static id GSRowInitSubtitle(NS_CONSUMED id row, SEL selector, id title,
-                            id subtitle) NS_RETURNS_RETAINED {
+static void *GSRowInitSubtitle(void *row, SEL selector, id title, id subtitle) {
     id correctedTitle = GSCorrectedInitText(title, @"title");
     id correctedSubtitle = GSCorrectedInitText(subtitle, @"subtitle");
-    void *raw = (__bridge_retained void *)row;
-    return (__bridge_transfer id)GSOriginalRowInitSubtitle(raw, selector, correctedTitle,
-                                                           correctedSubtitle);
+    return GSOriginalRowInitSubtitle(row, selector, correctedTitle, correctedSubtitle);
 }
-static id GSRowInitSubtitleIcon(NS_CONSUMED id row, SEL selector, id title, id subtitle,
-                                id icon) NS_RETURNS_RETAINED {
+static void *GSRowInitSubtitleIcon(void *row, SEL selector, id title, id subtitle, id icon) {
     id correctedTitle = GSCorrectedInitText(title, @"title");
     id correctedSubtitle = GSCorrectedInitText(subtitle, @"subtitle");
-    void *raw = (__bridge_retained void *)row;
-    return (__bridge_transfer id)GSOriginalRowInitSubtitleIcon(raw, selector, correctedTitle,
-                                                               correctedSubtitle, icon);
+    return GSOriginalRowInitSubtitleIcon(row, selector, correctedTitle, correctedSubtitle, icon);
 }
 // Every row of the details stack, not only the backup row: the quality words
 // may sit in any row the SwiftUI stack renders.
