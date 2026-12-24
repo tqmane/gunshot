@@ -19,8 +19,16 @@ static atomic_long GSNativeState = -1, GSDisplayState = -1, GSRenderedState = -1
 static atomic_bool GSStringsReady;
 // Nested NSCoder calls must read native values; restored in @finally.
 static _Thread_local NSUInteger GSStorageOriginalReads;
-static NSObject *GSStorageLock;
 static NSMutableOrderedSet *GSObservedCardClasses, *GSObservedControllerClasses;
+
+static NSObject *GSStorageLock(void) {
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [NSObject new];
+    });
+    return lock;
+}
 
 BOOL GSUnlimitedStorageEnabled(void) {
     id value = [NSUserDefaults.standardUserDefaults objectForKey:GSStoragePreference];
@@ -33,7 +41,7 @@ BOOL GSUnlimitedStorageAvailable(void) {
     return GSStorageInstalled;
 }
 NSDictionary *GSUnlimitedStorageSnapshot(void) {
-    @synchronized(GSStorageLock) {
+    @synchronized(GSStorageLock()) {
         return @{
             @"implementation" : @"native-display-model-v4",
             @"available" : @(GSStorageInstalled),
@@ -61,7 +69,7 @@ static void GSStorageObserve(id object, NSMutableOrderedSet *classes) {
     if (!object)
         return;
     NSString *name = NSStringFromClass(object_getClass(object));
-    @synchronized(GSStorageLock) {
+    @synchronized(GSStorageLock()) {
         if (classes.count < 16)
             [classes addObject:name];
     }
@@ -156,68 +164,70 @@ static IMP GSStorageReplace(Class cls, SEL selector, IMP replacement) {
     return original;
 }
 void GSInstallUnlimitedStorage(void) {
-    if (GSStorageInstalled)
-        return;
-    if (![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleExecutable"]
-            isEqual:@"GooglePhotos"] ||
-        !GSPhotosHostSupported()) {
-        GSStorageStatus = @"unsupported-host";
-        return;
+    @synchronized(GSStorageLock()) {
+        if (GSStorageInstalled)
+            return;
+        if (![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleExecutable"]
+                isEqual:@"GooglePhotos"] ||
+            !GSPhotosHostSupported()) {
+            GSStorageStatus = @"unsupported-host";
+            return;
+        }
+        Class data = NSClassFromString(@"OGLAccountMenuStorageCardData"),
+              bundle = NSClassFromString(@"OGLBundle");
+        BOOL modelTitle = GSStorageMethod(data, @"title", "@16@0:8");
+        GSStorageStatus = @"incompatible-model-abi";
+        if (!GSStorageMethod(data, @"storageState", "q16@0:8") ||
+            (class_getInstanceMethod(data, NSSelectorFromString(@"title")) && !modelTitle) ||
+            !GSStorageMethod(data, @"encodeWithCoder:", "v24@0:8@16"))
+            return;
+        GSStorageStatus = @"incompatible-resources-abi";
+        if (!GSStorageMethod(object_getClass(bundle), @"oneGoogleResourceBundle", "@16@0:8"))
+            return;
+        // A model without a title getter requires the native UIKit title path.
+        if (!modelTitle &&
+            (!GSStorageMethod(NSClassFromString(@"OGLAccountSelectorStorageCardItem"),
+                              @"storageState", "q16@0:8") ||
+             !GSStorageMethod(
+                 object_getClass(NSClassFromString(@"OGLAccountSelectorStorageCardCell")),
+                 @"titleTextWithStorageItem:", "@24@0:8@16") ||
+             !GSStorageMethod(NSClassFromString(@"OGLAccountSelectorStorageCardCell"),
+                              @"updateWithItem:", "v24@0:8@16"))) {
+            GSStorageStatus = @"incompatible-legacy-cell-abi";
+            return;
+        }
+        GSObservedCardClasses = [NSMutableOrderedSet orderedSet];
+        GSObservedControllerClasses = [NSMutableOrderedSet orderedSet];
+        // UIKit and Bento share these display getters. Preserve the stored model,
+        // account quota and callback identities.
+        GSOriginalModelState = (void *)GSStorageReplace(data, NSSelectorFromString(@"storageState"),
+                                                        (IMP)GSStorageModelState);
+        if (modelTitle)
+            GSOriginalModelTitle = (void *)GSStorageReplace(data, NSSelectorFromString(@"title"),
+                                                            (IMP)GSStorageModelTitle);
+        GSOriginalModelEncode = (void *)GSStorageReplace(
+            data, NSSelectorFromString(@"encodeWithCoder:"), (IMP)GSStorageModelEncode);
+        // Optional: Bento does not use the legacy UIKit converter or cell.
+        Class item = NSClassFromString(@"OGLAccountSelectorStorageCardItem"),
+              cell = NSClassFromString(@"OGLAccountSelectorStorageCardCell");
+        if (GSStorageMethod(item, @"storageState", "q16@0:8") &&
+            GSStorageMethod(object_getClass(cell), @"titleTextWithStorageItem:", "@24@0:8@16") &&
+            GSStorageMethod(cell, @"updateWithItem:", "v24@0:8@16")) {
+            GSOriginalStorageTitle = (void *)GSStorageReplace(
+                object_getClass(cell), NSSelectorFromString(@"titleTextWithStorageItem:"),
+                (IMP)GSStorageTitle);
+            GSOriginalCellUpdate = (void *)GSStorageReplace(
+                cell, NSSelectorFromString(@"updateWithItem:"), (IMP)GSStorageCellUpdate);
+            GSLegacyInstalled = YES;
+        }
+        Class bento = NSClassFromString(@"OGLBentoAccountMenuFactory");
+        if (GSStorageMethod(bento, @"makeBentoAccountMenuViewController", "@16@0:8")) {
+            GSOriginalBentoController = (void *)GSStorageReplace(
+                bento, NSSelectorFromString(@"makeBentoAccountMenuViewController"),
+                (IMP)GSStorageBentoController);
+            GSBentoObserved = YES;
+        }
+        GSStorageInstalled = YES;
+        GSStorageStatus = @"installed";
     }
-    Class data = NSClassFromString(@"OGLAccountMenuStorageCardData"),
-          bundle = NSClassFromString(@"OGLBundle");
-    BOOL modelTitle = GSStorageMethod(data, @"title", "@16@0:8");
-    GSStorageStatus = @"incompatible-model-abi";
-    if (!GSStorageMethod(data, @"storageState", "q16@0:8") ||
-        (class_getInstanceMethod(data, NSSelectorFromString(@"title")) && !modelTitle) ||
-        !GSStorageMethod(data, @"encodeWithCoder:", "v24@0:8@16"))
-        return;
-    GSStorageStatus = @"incompatible-resources-abi";
-    if (!GSStorageMethod(object_getClass(bundle), @"oneGoogleResourceBundle", "@16@0:8"))
-        return;
-    // A model without a title getter requires the native UIKit title path.
-    if (!modelTitle &&
-        (!GSStorageMethod(NSClassFromString(@"OGLAccountSelectorStorageCardItem"), @"storageState",
-                          "q16@0:8") ||
-         !GSStorageMethod(object_getClass(NSClassFromString(@"OGLAccountSelectorStorageCardCell")),
-                          @"titleTextWithStorageItem:", "@24@0:8@16") ||
-         !GSStorageMethod(NSClassFromString(@"OGLAccountSelectorStorageCardCell"),
-                          @"updateWithItem:", "v24@0:8@16"))) {
-        GSStorageStatus = @"incompatible-legacy-cell-abi";
-        return;
-    }
-    GSStorageLock = [NSObject new];
-    GSObservedCardClasses = [NSMutableOrderedSet orderedSet];
-    GSObservedControllerClasses = [NSMutableOrderedSet orderedSet];
-    // UIKit and Bento share these display getters. Preserve the stored model,
-    // account quota and callback identities.
-    GSOriginalModelState = (void *)GSStorageReplace(data, NSSelectorFromString(@"storageState"),
-                                                    (IMP)GSStorageModelState);
-    if (modelTitle)
-        GSOriginalModelTitle = (void *)GSStorageReplace(data, NSSelectorFromString(@"title"),
-                                                        (IMP)GSStorageModelTitle);
-    GSOriginalModelEncode = (void *)GSStorageReplace(
-        data, NSSelectorFromString(@"encodeWithCoder:"), (IMP)GSStorageModelEncode);
-    // Optional: Bento does not use the legacy UIKit converter or cell.
-    Class item = NSClassFromString(@"OGLAccountSelectorStorageCardItem"),
-          cell = NSClassFromString(@"OGLAccountSelectorStorageCardCell");
-    if (GSStorageMethod(item, @"storageState", "q16@0:8") &&
-        GSStorageMethod(object_getClass(cell), @"titleTextWithStorageItem:", "@24@0:8@16") &&
-        GSStorageMethod(cell, @"updateWithItem:", "v24@0:8@16")) {
-        GSOriginalStorageTitle = (void *)GSStorageReplace(
-            object_getClass(cell), NSSelectorFromString(@"titleTextWithStorageItem:"),
-            (IMP)GSStorageTitle);
-        GSOriginalCellUpdate = (void *)GSStorageReplace(
-            cell, NSSelectorFromString(@"updateWithItem:"), (IMP)GSStorageCellUpdate);
-        GSLegacyInstalled = YES;
-    }
-    Class bento = NSClassFromString(@"OGLBentoAccountMenuFactory");
-    if (GSStorageMethod(bento, @"makeBentoAccountMenuViewController", "@16@0:8")) {
-        GSOriginalBentoController = (void *)GSStorageReplace(
-            bento, NSSelectorFromString(@"makeBentoAccountMenuViewController"),
-            (IMP)GSStorageBentoController);
-        GSBentoObserved = YES;
-    }
-    GSStorageInstalled = YES;
-    GSStorageStatus = @"installed";
 }

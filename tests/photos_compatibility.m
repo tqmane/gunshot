@@ -38,7 +38,7 @@ int main(void) {
                     "didCompleteWithSuccess:resultantMediaItem:error:", "v36@0:8B16@20q28");
         Class absent = Fixture("MissingCompletion", NULL, NULL);
         for (id value in @[
-                 @123, NSNull.null, @"", @"7.20.1", @"7.20.2", @"7.50", @"7.92.0", @"8.0",
+                 @123, NSNull.null, @"", @"7.20.1", @"7.20.2", @"7.50", @"7.92.0", @"8.0", @"8.4.0",
                  @"unknown"
              ]) {
             version = value;
@@ -48,7 +48,8 @@ int main(void) {
             assert(GSPhotosCompletionForClass(wrong) == GSPhotosCompletionUnavailable);
             assert(GSPhotosCompletionForClass(absent) == GSPhotosCompletionUnavailable);
             assert(GSPhotosHostAudited() ==
-                   ([value isEqual:@"7.20.2"] || [value isEqual:@"7.92.0"]));
+                   ([value isEqual:@"7.20.2"] || [value isEqual:@"7.92.0"] ||
+                    [value isEqual:@"8.4.0"]));
         }
         // Shared private getter rejects nil, absent selectors, and incompatible return ABIs.
         class_addMethod(modern, sel_registerName("value"), (IMP)ObjectValue, "@16@0:8");

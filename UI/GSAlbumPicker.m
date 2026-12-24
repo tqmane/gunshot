@@ -102,6 +102,9 @@
                                               options:options];
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.loading = NO;
+                if (!self.isViewLoaded || !self.view.window || self.presentedViewController ||
+                    self.isBeingDismissed)
+                    return;
                 UIAlertController *confirm = [UIAlertController
                     alertControllerWithTitle:collection.localizedTitle ?: GSL(@"Album")
                                      message:assets.count

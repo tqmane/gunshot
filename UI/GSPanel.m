@@ -10,6 +10,7 @@
 #if !GS_JAILED
 #import "../Native/GSNativeRelay.h"
 #else
+#import "../Jailed/SideloadAppGroups.h"
 #import "../Jailed/SideloadIdentity.h"
 #endif
 #import "../Native/GSNativeRouting.h"
@@ -254,8 +255,10 @@
                 page = GSRequest(@{@"op" : @"list", @"cursor" : @(cursor)}, &error);
                 if (!page)
                     break;
-                [jobs addObjectsFromArray:page[@"jobs"] ?: @[]];
-                cursor = [page[@"next"] integerValue];
+                NSArray *items = [page[@"jobs"] isKindOfClass:NSArray.class] ? page[@"jobs"] : @[];
+                [jobs addObjectsFromArray:items];
+                id next = page[@"next"];
+                cursor = [next isKindOfClass:NSNumber.class] ? [next integerValue] : -1;
             } while (cursor >= 0);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.refreshing = NO;
@@ -883,6 +886,7 @@
 #if GS_JAILED
     snapshot[@"runtime"] = GSEmbeddedRuntimeSnapshot();
     snapshot[@"sideloadIdentity"] = GSSideloadIdentitySnapshot();
+    snapshot[@"sideloadAppGroups"] = GSSideloadAppGroupsSnapshot();
 #endif
     NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot
                                                    options:NSJSONWritingPrettyPrinted
@@ -1022,8 +1026,14 @@
     } else if (path.section == self.queueSection && path.row < self.jobs.count) {
         NSDictionary *j = self.jobs[path.row];
         NSString *state = j[@"state"];
+        NSArray *resources = [j[@"resources"] isKindOfClass:NSArray.class] ? j[@"resources"] : nil;
+        NSDictionary *first =
+            [resources.firstObject isKindOfClass:NSDictionary.class] ? resources.firstObject : nil;
+        NSString *title = [first[@"name"] isKindOfClass:NSString.class] && [first[@"name"] length]
+                              ? first[@"name"]
+                              : GSL(@"Media");
         UIAlertController *a =
-            [UIAlertController alertControllerWithTitle:j[@"resources"][0][@"name"]
+            [UIAlertController alertControllerWithTitle:title
                                                 message:j[@"error"]
                                          preferredStyle:UIAlertControllerStyleActionSheet];
         if ([state isEqual:@"failed"])

@@ -32,6 +32,24 @@ static NSObject *GSLock;
 static NSMutableDictionary *GSCounts;
 // Each overlapping request owns one registration, even for the same asset.
 static NSCountedSet *GSReconciling;
+static dispatch_queue_t GSPrepareQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("dev.tqmane.gunshot.backup-prepare", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(queue, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    });
+    return queue;
+}
+static dispatch_queue_t GSPollQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("dev.tqmane.gunshot.backup-poll", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(queue, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    });
+    return queue;
+}
 static void GSCount(NSString *key) {
     @synchronized(GSLock) {
         GSCounts[key] = @([GSCounts[key] unsignedIntegerValue] + 1);
@@ -127,6 +145,162 @@ static void GSReportProgress(id request, GSBackupTransfer *transfer, NSDictionar
         }
     });
 }
+static void GSCompleteTransfer(id request, SEL selector, IMP original, GSBackupTransfer *transfer,
+                               BOOL completed) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (transfer.cancelled)
+            return;
+        if (!completed) {
+            GSCount(@"failed");
+            GSFail(request, 3);
+            return;
+        }
+        if (!GSStillAuthorized(transfer) ||
+            !GSNativeAccountMatches(
+                GSPhotosGetObject(GSPhotosGetObject(request, @"credentials"), @"accountID"))) {
+            GSCount(@"authorizationChanged");
+            GSFail(request, 2);
+            return;
+        }
+        // Refresh native backup state from the server; GSGuard blocks re-upload.
+        @synchronized(GSLock) {
+            if (transfer.cancelled || transfer.finished)
+                return;
+            transfer.reconciling = YES;
+            [GSReconciling addObject:transfer.localID];
+        }
+        GSCount(@"reconciling");
+        ((void (*)(id, SEL))original)(request, selector);
+    });
+}
+static void GSPollBackupJob(id request, SEL selector, IMP original, GSBackupTransfer *transfer,
+                            NSString *job, NSDate *deadline, BOOL immediate) {
+    void (^step)(void) = ^{
+        @autoreleasepool {
+            if (transfer.cancelled)
+                return;
+            if (deadline.timeIntervalSinceNow <= 0) {
+                GSCompleteTransfer(request, selector, original, transfer, NO);
+                return;
+            }
+            NSError *error = nil;
+            NSDictionary *state = GSRequest(@{@"op" : @"job", @"id" : job}, &error);
+            if (!state) {
+                GSCompleteTransfer(request, selector, original, transfer, NO);
+                return;
+            }
+            GSReportProgress(request, transfer, state);
+            NSString *phase = state[@"state"];
+            if ([phase isEqual:@"completed"]) {
+                GSCompleteTransfer(request, selector, original, transfer,
+                                   [state[@"mediaKey"] length] > 0);
+                return;
+            }
+            if ([phase isEqual:@"failed"] || [phase isEqual:@"cancelled"]) {
+                GSCompleteTransfer(request, selector, original, transfer, NO);
+                return;
+            }
+            GSPollBackupJob(request, selector, original, transfer, job, deadline, NO);
+        }
+    };
+    if (immediate)
+        dispatch_async(GSPollQueue(), step);
+    else
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), GSPollQueue(), step);
+}
+static void GSPrepareTransfer(id request, SEL selector, IMP original, GSBackupTransfer *transfer,
+                              PHAsset *asset, NSString *destination, NSDictionary *options) {
+    dispatch_async(GSPrepareQueue(), ^{
+        @autoreleasepool {
+            if (transfer.cancelled)
+                return;
+            NSError *error = nil;
+            __block BOOL authorized = NO;
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                authorized = GSStillAuthorized(transfer);
+            });
+            if (!authorized) {
+                if (!transfer.cancelled)
+                    GSCount(@"authorizationChanged");
+                GSCompleteTransfer(request, selector, original, transfer, NO);
+                return;
+            }
+            NSURL *directory =
+                [NSURL fileURLWithPath:[NSTemporaryDirectory()
+                                           stringByAppendingPathComponent:NSUUID.UUID.UUIDString]
+                           isDirectory:YES];
+            NSArray *files = nil;
+            if ([NSFileManager.defaultManager createDirectoryAtURL:directory
+                                       withIntermediateDirectories:YES
+                                                        attributes:@{
+                                                            NSFilePosixPermissions : @0700
+                                                        }
+                                                             error:&error])
+                files = GSExportAsset(asset, directory, &error);
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                authorized = GSStillAuthorized(transfer);
+            });
+            if (files && !authorized && !transfer.cancelled)
+                GSCount(@"authorizationChanged");
+            NSString *job =
+                (authorized && files)
+                    ? GSImportFiles(files, destination, options[@"quality"] ?: @"original",
+                                    asset.creationDate, &error)
+                    : nil;
+            [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+            BOOL cancelNow = NO;
+            @synchronized(GSLock) {
+                transfer.jobID = job;
+                cancelNow = job != nil && transfer.cancelled && transfer.cancelGo;
+            }
+            if (cancelNow)
+                GSRequest(@{@"op" : @"cancel", @"id" : job}, nil);
+            if (!job) {
+                GSCompleteTransfer(request, selector, original, transfer, NO);
+                return;
+            }
+            GSCount(@"queued");
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:24 * 60 * 60];
+            GSPollBackupJob(request, selector, original, transfer, job, deadline, YES);
+        }
+    });
+}
+static void GSAwaitPrepareConditions(id request, SEL selector, IMP original,
+                                     GSBackupTransfer *transfer, PHAsset *asset,
+                                     NSString *destination, NSDate *prepareDeadline,
+                                     BOOL immediate) {
+    // Non-blocking condition wait: never sleep on global QOS_CLASS_UTILITY threads,
+    // which otherwise starves PhotoKit's PHAssetResourceManager completion callbacks.
+    void (^check)(void) = ^{
+        @autoreleasepool {
+            if (transfer.cancelled)
+                return;
+            NSError *error = nil;
+            NSDictionary *accounts = GSRequest(@{@"op" : @"accounts"}, &error);
+            NSDictionary *options = error ? nil : GSRequest(@{@"op" : @"options"}, &error);
+            if (!error && ![accounts[@"selected"] isEqual:destination])
+                error = [NSError errorWithDomain:@"GoToHP.Backup" code:2 userInfo:nil];
+            if (error) {
+                GSCompleteTransfer(request, selector, original, transfer, NO);
+                return;
+            }
+            if (!GSCanPrepare(options)) {
+                if (!transfer.cancelled && prepareDeadline.timeIntervalSinceNow > 0) {
+                    GSAwaitPrepareConditions(request, selector, original, transfer, asset,
+                                             destination, prepareDeadline, NO);
+                    return;
+                }
+                GSCompleteTransfer(request, selector, original, transfer, NO);
+                return;
+            }
+            GSPrepareTransfer(request, selector, original, transfer, asset, destination, options);
+        }
+    };
+    if (immediate)
+        dispatch_async(GSPollQueue(), check);
+    else
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), GSPollQueue(), check);
+}
 static void GSStart(id request, SEL selector, IMP original) {
     GSBackupTransfer *existing = objc_getAssociatedObject(request, &GSTransferKey);
     if (existing) {
@@ -171,101 +345,9 @@ static void GSStart(id request, SEL selector, IMP original) {
         }
         transfer.account = destination;
         transfer.identityIdentifier = account[@"identifier"];
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            NSError *error = nil;
-            NSDictionary *accounts = GSRequest(@{@"op" : @"accounts"}, &error);
-            NSDictionary *options = error ? nil : GSRequest(@{@"op" : @"options"}, &error);
-            if (![accounts[@"selected"] isEqual:destination])
-                error = [NSError errorWithDomain:@"GoToHP.Backup" code:2 userInfo:nil];
-            NSDate *prepareDeadline = [NSDate dateWithTimeIntervalSinceNow:24 * 60 * 60];
-            while (!error && !transfer.cancelled && !GSCanPrepare(options) &&
-                   prepareDeadline.timeIntervalSinceNow > 0) {
-                [NSThread sleepForTimeInterval:1];
-                options = GSRequest(@{@"op" : @"options"}, &error);
-            }
-            if (!GSCanPrepare(options))
-                error = [NSError errorWithDomain:@"GoToHP.Backup" code:5 userInfo:nil];
-            __block BOOL authorized = NO;
-            dispatch_sync(dispatch_get_main_queue(), ^{
-                authorized = GSStillAuthorized(transfer);
-            });
-            if (!authorized) {
-                if (!error && !transfer.cancelled)
-                    GSCount(@"authorizationChanged");
-                error = [NSError errorWithDomain:@"GoToHP.Backup" code:2 userInfo:nil];
-            }
-            NSURL *directory =
-                [NSURL fileURLWithPath:[NSTemporaryDirectory()
-                                           stringByAppendingPathComponent:NSUUID.UUID.UUIDString]
-                           isDirectory:YES];
-            NSArray *files = nil;
-            if (!error && [NSFileManager.defaultManager createDirectoryAtURL:directory
-                                                 withIntermediateDirectories:YES
-                                                                  attributes:@{
-                                                                      NSFilePosixPermissions : @0700
-                                                                  }
-                                                                       error:&error])
-                files = GSExportAsset(asset, directory, &error);
-            dispatch_sync(dispatch_get_main_queue(), ^{
-                authorized = GSStillAuthorized(transfer);
-            });
-            if (files && !authorized && !transfer.cancelled)
-                GSCount(@"authorizationChanged");
-            NSString *job =
-                (authorized && files)
-                    ? GSImportFiles(files, destination, options[@"quality"] ?: @"original",
-                                    asset.creationDate, &error)
-                    : nil;
-            [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
-            transfer.jobID = job;
-            if (job && transfer.cancelled && transfer.cancelGo)
-                GSRequest(@{@"op" : @"cancel", @"id" : job}, nil);
-            if (job)
-                GSCount(@"queued");
-            BOOL completed = NO;
-            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:24 * 60 * 60];
-            while (job && !transfer.cancelled && deadline.timeIntervalSinceNow > 0) {
-                @autoreleasepool {
-                    NSDictionary *state = GSRequest(@{@"op" : @"job", @"id" : job}, &error);
-                    if (!state)
-                        break;
-                    GSReportProgress(request, transfer, state);
-                    NSString *phase = state[@"state"];
-                    if ([phase isEqual:@"completed"]) {
-                        completed = [state[@"mediaKey"] length] > 0;
-                        break;
-                    }
-                    if ([phase isEqual:@"failed"] || [phase isEqual:@"cancelled"])
-                        break;
-                    [NSThread sleepForTimeInterval:1];
-                }
-            }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (transfer.cancelled)
-                    return;
-                if (!completed) {
-                    GSCount(@"failed");
-                    GSFail(request, 3);
-                    return;
-                }
-                if (!GSNativeIdentityMatches(transfer.identityIdentifier) ||
-                    !GSNativeAccountMatches(GSPhotosGetObject(
-                        GSPhotosGetObject(request, @"credentials"), @"accountID"))) {
-                    GSCount(@"authorizationChanged");
-                    GSFail(request, 2);
-                    return;
-                }
-                // Refresh native backup state from the server; GSGuard blocks re-upload.
-                @synchronized(GSLock) {
-                    if (transfer.cancelled || transfer.finished)
-                        return;
-                    transfer.reconciling = YES;
-                    [GSReconciling addObject:transfer.localID];
-                }
-                GSCount(@"reconciling");
-                ((void (*)(id, SEL))original)(request, selector);
-            });
-        });
+        NSDate *prepareDeadline = [NSDate dateWithTimeIntervalSinceNow:24 * 60 * 60];
+        GSAwaitPrepareConditions(request, selector, original, transfer, asset, destination,
+                                 prepareDeadline, YES);
     });
 }
 static void GSReplace(Class c, SEL s, IMP replacement) {
@@ -350,16 +432,26 @@ static void GSBindStart(Class c) {
     IMP oldCancel = method_getImplementation(class_getInstanceMethod(c, cancel));
     GSReplace(c, cancel, imp_implementationWithBlock(^(id request) {
                   GSBackupTransfer *t = objc_getAssociatedObject(request, &GSTransferKey);
-                  t.cancelGo = GSUploadHostForeground();
+                  BOOL cancelGo = GSUploadHostForeground();
+                  NSString *jobToCancel = nil;
                   @synchronized(GSLock) {
-                      if (t.reconciling && !t.finished && !t.cancelled)
-                          [GSReconciling removeObject:t.localID];
-                      t.cancelled = YES;
+                      if (t) {
+                          if (t.reconciling && !t.finished && !t.cancelled)
+                              [GSReconciling removeObject:t.localID];
+                          if (!t.cancelled) {
+                              t.cancelGo = cancelGo;
+                              t.cancelled = YES;
+                              if (cancelGo)
+                                  jobToCancel = t.jobID;
+                          }
+                      }
                   }
                   // Background cancellation preserves the Go job for foreground resumption.
-                  if (t.jobID && t.cancelGo)
-                      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                          GSRequest(@{@"op" : @"cancel", @"id" : t.jobID}, nil);
+                  if (jobToCancel)
+                      dispatch_async(GSPollQueue(), ^{
+                          @autoreleasepool {
+                              GSRequest(@{@"op" : @"cancel", @"id" : jobToCancel}, nil);
+                          }
                       });
                   ((void (*)(id, SEL))oldCancel)(request, cancel);
               }));
@@ -441,6 +533,22 @@ static void GSBindBackground(Class c) {
                   }
                   ((void (*)(id, SEL, id))oldUpload)(request, upload, fingerprint);
               }));
+    // Google Photos 8.4+ moves Scotty's Swift entry point off ObjC; guard edited
+    // background payload uploads directly on GMUBackgroundAssetUploadRequest too.
+    if (GSPhotosHasMethod(c,
+                          @"beginUploadEditedBytesWithFingerprint:fetchResult:", "v32@0:8@16@24")) {
+        SEL edited = NSSelectorFromString(@"beginUploadEditedBytesWithFingerprint:fetchResult:");
+        IMP oldEdited = method_getImplementation(class_getInstanceMethod(c, edited));
+        GSReplace(
+            c, edited, imp_implementationWithBlock(^(id request, id fingerprint, id fetchResult) {
+                if (GSBlockNative() || objc_getAssociatedObject(request, &GSTransferKey)) {
+                    GSCount(@"nativePayloadBlocked");
+                    GSFail(request, 4);
+                    return;
+                }
+                ((void (*)(id, SEL, id, id))oldEdited)(request, edited, fingerprint, fetchResult);
+            }));
+    }
 }
 static void GSBindScotty(void) {
     Class c = NSClassFromString(@"_TtC84googlemac_iPhone_Shared_Photos_Upload_Request_Scotty_"

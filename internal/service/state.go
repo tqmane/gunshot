@@ -55,6 +55,9 @@ func validateState(s State) error {
 		if j == nil || !validID(j.ID) || seen[j.ID] || !states[j.State] || !validQuality(j.Quality) || j.Account == "" || len(j.Resources) < 1 || len(j.Resources) > 2 || j.Attempts < 0 {
 			return errors.New("invalid persisted job")
 		}
+		if j.CompletedResources < 0 || j.CompletedResources > len(j.Resources) || (j.State != "completed" && j.CompletedResources == len(j.Resources)) {
+			return errors.New("invalid persisted completed resource count")
+		}
 		if j.Owner != "photos" && j.Owner != "googlephotos" {
 			return errors.New("invalid job owner")
 		}

@@ -55,6 +55,10 @@ if [[ ${1:-all} == jailed || ${1:-all} == all ]]; then
   for mode in modern legacy future wrong-host livecontainer original-id missing-id empty-id missing-configuration configuration-abi client-abi service-abi; do
     .build/sideload-identity-test "$mode"
   done
+  clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -framework Foundation tests/sideload_app_groups.m -o .build/sideload-app-groups-test
+  for mode in modern legacy wrong-host livecontainer container-abi ari-abi missing-ari; do
+    .build/sideload-app-groups-test "$mode"
+  done
   # Native routing contract
   mkdir -p .build
   clang -fobjc-arc -framework Foundation tests/localization.m -o .build/localization-test
@@ -103,7 +107,7 @@ if [[ ${1:-all} == jailed || ${1:-all} == all ]]; then
   # API detection independent of host version
   clang -fobjc-arc -framework Foundation tests/photos_compatibility.m -o .build/photos-compatibility-test
   .build/photos-compatibility-test
-  for version in 7.20.1 7.50.0 7.93.0 8.0.0 unknown; do
+  for version in 7.20.1 7.50.0 7.93.0 8.0.0 8.4.0 unknown; do
     export GS_TEST_PHOTOS_VERSION="$version"
     .build/unlimited-storage-test
     .build/unlimited-storage-test incompatible-abi

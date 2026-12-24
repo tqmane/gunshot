@@ -50,8 +50,8 @@ static __weak id GSActiveExtendedPhoto;
 // the controller.
 static _Thread_local void *GSScopeController;
 static _Thread_local BOOL GSCorrectingInit;
-static id (*GSOriginalRowInitSubtitle)(id, SEL, id, id),
-    (*GSOriginalRowInitSubtitleIcon)(id, SEL, id, id, id);
+static void *(*GSOriginalRowInitSubtitle)(void *, SEL, id, id),
+    (*GSOriginalRowInitSubtitleIcon)(void *, SEL, id, id, id);
 static const NSUInteger GSRowTextLimit = 128;
 static NSMutableOrderedSet *GSObservedRowClasses;
 static NSMutableOrderedSet *GSPanelTexts, *GSRowTexts, *GSPanelViewClasses;
@@ -590,13 +590,21 @@ static id GSCorrectedInitText(id text, NSString *key) {
         GSCorrectingInit = NO;
     }
 }
-static id GSRowInitSubtitle(id row, SEL selector, id title, id subtitle) {
-    return GSOriginalRowInitSubtitle(row, selector, GSCorrectedInitText(title, @"title"),
-                                     GSCorrectedInitText(subtitle, @"subtitle"));
+static id GSRowInitSubtitle(NS_CONSUMED id row, SEL selector, id title,
+                            id subtitle) NS_RETURNS_RETAINED {
+    id correctedTitle = GSCorrectedInitText(title, @"title");
+    id correctedSubtitle = GSCorrectedInitText(subtitle, @"subtitle");
+    void *raw = (__bridge_retained void *)row;
+    return (__bridge_transfer id)GSOriginalRowInitSubtitle(raw, selector, correctedTitle,
+                                                           correctedSubtitle);
 }
-static id GSRowInitSubtitleIcon(id row, SEL selector, id title, id subtitle, id icon) {
-    return GSOriginalRowInitSubtitleIcon(row, selector, GSCorrectedInitText(title, @"title"),
-                                         GSCorrectedInitText(subtitle, @"subtitle"), icon);
+static id GSRowInitSubtitleIcon(NS_CONSUMED id row, SEL selector, id title, id subtitle,
+                                id icon) NS_RETURNS_RETAINED {
+    id correctedTitle = GSCorrectedInitText(title, @"title");
+    id correctedSubtitle = GSCorrectedInitText(subtitle, @"subtitle");
+    void *raw = (__bridge_retained void *)row;
+    return (__bridge_transfer id)GSOriginalRowInitSubtitleIcon(raw, selector, correctedTitle,
+                                                               correctedSubtitle, icon);
 }
 // Every row of the details stack, not only the backup row: the quality words
 // may sit in any row the SwiftUI stack renders.
@@ -633,7 +641,8 @@ static void GSObserveRow(id row) {
     }
 }
 // Only a controller that already shows the photo as backed up opens the scope.
-static NSUInteger GSEnterDisplay(id controller) {
+static NSUInteger GSEnterDisplay(id controller, void **previousController) {
+    *previousController = GSScopeController;
     id photo = GSPhotosGetObject(controller, @"extendedPhoto");
     if (!GSControllerBackedUp(controller)) {
         if (NSThread.isMainThread && photo && photo == GSActiveExtendedPhoto)
@@ -646,17 +655,24 @@ static NSUInteger GSEnterDisplay(id controller) {
     GSDisplayScope++;
     return 1;
 }
+static void GSLeaveDisplay(NSUInteger entered, void *previousController) {
+    if (!entered)
+        return;
+    GSDisplayScope -= entered;
+    GSScopeController = previousController;
+}
 // createBackupViewModel:mediaItem:serverPhoto:localAsset:storeResult: (five object arguments)
 static id GSBackupRow(id controller, SEL selector, id model, id item, id serverPhoto, id localAsset,
                       id storeResult) {
     GSCount(@"stackBackupRows");
     id row = nil;
-    NSUInteger entered = GSEnterDisplay(controller);
+    void *previous = NULL;
+    NSUInteger entered = GSEnterDisplay(controller, &previous);
     @try {
         row = GSOriginalBackupRow(controller, selector, model, item, serverPhoto, localAsset,
                                   storeResult);
     } @finally {
-        GSDisplayScope -= entered;
+        GSLeaveDisplay(entered, previous);
     }
     GSObserveRow(row);
     id photo =
@@ -675,12 +691,13 @@ static id GSBackupRow(id controller, SEL selector, id model, id item, id serverP
     return row;
 }
 static id GSStackModels(id controller, SEL selector, id photo, id item) {
-    NSUInteger entered = GSEnterDisplay(controller);
+    void *previous = NULL;
+    NSUInteger entered = GSEnterDisplay(controller, &previous);
     id rows = nil;
     @try {
         rows = GSOriginalStackModels(controller, selector, photo, item);
     } @finally {
-        GSDisplayScope -= entered;
+        GSLeaveDisplay(entered, previous);
     }
     if (entered)
         GSCorrectRows(controller, rows, YES);
@@ -688,11 +705,12 @@ static id GSStackModels(id controller, SEL selector, id photo, id item) {
 }
 static void GSBackupStatusUI(id controller, SEL selector) {
     GSCount(@"stackBackupUpdates");
-    NSUInteger entered = GSEnterDisplay(controller);
+    void *previous = NULL;
+    NSUInteger entered = GSEnterDisplay(controller, &previous);
     @try {
         GSOriginalBackupStatusUI(controller, selector);
     } @finally {
-        GSDisplayScope -= entered;
+        GSLeaveDisplay(entered, previous);
     }
     GSSchedulePanelCorrection(controller);
     GSCorrectRows(controller, GSPhotosGetObject(controller, @"detailsStackViewModels"), NO);
@@ -1044,21 +1062,21 @@ void GSInstallPhotosIntegration(void) {
                 return ((id(*)(id, SEL, id, id, BOOL, id))oldFactory)(controller, factory, title,
                                                                       subtitle, html, image);
             });
-            // Do not alter the shared section superclass or unrelated detail content.
-            if (class_addMethod(details, factory, replacement, method_getTypeEncoding(fm))) {
-                method_setImplementation(sm, imp_implementationWithBlock(^id(id controller) {
-                                             void *previous = GSLegacyStatusController;
-                                             GSLegacyStatusController = (__bridge void *)controller;
-                                             @try {
-                                                 return ((id(*)(id, SEL))oldStatus)(controller,
-                                                                                    status);
-                                             } @finally {
-                                                 GSLegacyStatusController = previous;
-                                             }
-                                         }));
-                GSQualityAvailable = YES;
-            } else
-                imp_removeBlock(replacement);
+            // Do not alter a shared section superclass; shadow inherited methods on details only.
+            if (!class_addMethod(details, factory, replacement, method_getTypeEncoding(fm)))
+                method_setImplementation(fm, replacement);
+            IMP statusReplacement = imp_implementationWithBlock(^id(id controller) {
+                void *previous = GSLegacyStatusController;
+                GSLegacyStatusController = (__bridge void *)controller;
+                @try {
+                    return ((id(*)(id, SEL))oldStatus)(controller, status);
+                } @finally {
+                    GSLegacyStatusController = previous;
+                }
+            });
+            if (!class_addMethod(details, status, statusReplacement, method_getTypeEncoding(sm)))
+                method_setImplementation(sm, statusReplacement);
+            GSQualityAvailable = YES;
         }
         return;
     }

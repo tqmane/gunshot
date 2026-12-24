@@ -210,7 +210,15 @@ void GSInstallNativeRouting(void) {
         strcmp(method_getTypeEncoding(asset), "@16@0:8") ||
         strcmp(method_getTypeEncoding(locked), "B16@0:8"))
         return;
-    GSBackupOriginal = (void *)method_setImplementation(a, (IMP)GSBackup);
-    GSGridBackupOriginal = (void *)method_setImplementation(b, (IMP)GSGridBackup);
+    IMP origA = method_getImplementation(a);
+    IMP origB = method_getImplementation(b);
+    GSBackupOriginal = (void *)origA;
+    GSGridBackupOriginal = (void *)origB;
+    if (!class_addMethod(behavior, selector, (IMP)GSBackup, method_getTypeEncoding(a)))
+        method_setImplementation(class_getInstanceMethod(behavior, selector), (IMP)GSBackup);
+    if (b != a) {
+        if (!class_addMethod(grid, selector, (IMP)GSGridBackup, method_getTypeEncoding(b)))
+            method_setImplementation(class_getInstanceMethod(grid, selector), (IMP)GSGridBackup);
+    }
     GSInstalled = YES;
 }

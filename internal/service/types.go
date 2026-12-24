@@ -31,23 +31,24 @@ func (o Options) valid() bool {
 func validQuality(q string) bool { return q == "original" || q == "saver" || q == "quota" }
 
 type Job struct {
-	OriginalPolicy  int        `json:"originalPolicy,omitempty"` // 1: original bytes sent without legacy remote-hash shortcut.
-	ID              string     `json:"id"`
-	Account         string     `json:"account"`
-	Quality         string     `json:"quality"`
-	State           string     `json:"state"`
-	Resources       []Resource `json:"resources"`
-	Created         int64      `json:"created"`
-	Timestamp       int64      `json:"timestamp"`
-	Fingerprint     string     `json:"fingerprint,omitempty"`
-	Attempts        int        `json:"attempts"`
-	Next            int64      `json:"next,omitempty"`
-	Uploaded        int64      `json:"uploaded"`
-	Total           int64      `json:"total"`
-	Error           string     `json:"error,omitempty"`
-	MediaKey        string     `json:"mediaKey,omitempty"`
-	CancelRequested bool       `json:"cancelRequested,omitempty"`
-	Owner           string     `json:"owner"`
+	OriginalPolicy     int        `json:"originalPolicy,omitempty"`     // 1: original bytes sent without legacy remote-hash shortcut.
+	CompletedResources int        `json:"completedResources,omitempty"` // Durable prefix of independent resources already committed (e.g. RAW+JPEG).
+	ID                 string     `json:"id"`
+	Account            string     `json:"account"`
+	Quality            string     `json:"quality"`
+	State              string     `json:"state"`
+	Resources          []Resource `json:"resources"`
+	Created            int64      `json:"created"`
+	Timestamp          int64      `json:"timestamp"`
+	Fingerprint        string     `json:"fingerprint,omitempty"`
+	Attempts           int        `json:"attempts"`
+	Next               int64      `json:"next,omitempty"`
+	Uploaded           int64      `json:"uploaded"`
+	Total              int64      `json:"total"`
+	Error              string     `json:"error,omitempty"`
+	MediaKey           string     `json:"mediaKey,omitempty"`
+	CancelRequested    bool       `json:"cancelRequested,omitempty"`
+	Owner              string     `json:"owner"`
 }
 type State struct {
 	CompletionRevision uint64  `json:"completionRevision,omitempty"`
@@ -76,6 +77,8 @@ type Request struct {
 type Progress struct {
 	State           string
 	Uploaded, Total int64
+	CommittedIndex  int
+	CommittedKey    string
 }
 type Runner func(context.Context, []string, string, string, func(Progress)) (string, error)
 

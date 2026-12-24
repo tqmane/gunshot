@@ -214,6 +214,7 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
 - (void)cancel;
 - (void)finishUpload;
 - (void)beginUploadMediaRequestWithFingerprint:(id)fingerprint;
+- (void)beginUploadEditedBytesWithFingerprint:(id)fingerprint fetchResult:(id)fetchResult;
 #ifdef GS_TEST_LEGACY
 - (void)handleErrorWithCode:(NSInteger)code;
 #else
@@ -266,6 +267,10 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
 #endif
 - (void)beginUploadMediaRequestWithFingerprint:(id)fingerprint {
     // The real class sends through a background NSURLSession, bypassing startFetcher.
+    nativePayload++;
+    [self blueprintDidComplete:YES mediaItem:nil error:nil];
+}
+- (void)beginUploadEditedBytesWithFingerprint:(id)fingerprint fetchResult:(id)fetchResult {
     nativePayload++;
     [self blueprintDidComplete:YES mediaItem:nil error:nil];
 }
@@ -477,12 +482,25 @@ static void CheckBackground(void) {
         assert([after[@"nativePayloadBlocked"] unsignedIntegerValue] ==
                [prior[@"nativePayloadBlocked"] unsignedIntegerValue] +
                    ([outcome isEqual:@"missing"] ? 1 : 0));
+        // Google Photos 8.4+ edited background payload hook must also block while routing is active.
+        NSUInteger blockedBefore =
+            [GSBackupRequestsSnapshot()[@"nativePayloadBlocked"] unsignedIntegerValue];
+        NSUInteger failBefore = failures;
+        [Request(GMUBackgroundAssetUploadRequest.class, primaryAccount.accountID)
+            beginUploadEditedBytesWithFingerprint:@"edited-fp"
+                                      fetchResult:@"edited-fetch"];
+        assert(nativePayload == payload && failures == failBefore + 1 &&
+               [GSBackupRequestsSnapshot()[@"nativePayloadBlocked"] unsignedIntegerValue] ==
+                   blockedBefore + 1);
         // A stale reconciliation ID would keep blocking even after routing is disabled.
         GSSetNativeRouting(NO, nil);
         [[GMUUploadRequest new] startFetcher];
         [Request(GMUBackgroundAssetUploadRequest.class, primaryAccount.accountID)
             beginUploadMediaRequestWithFingerprint:@"plain"];
-        assert(nativePayload == payload + 2);
+        [Request(GMUBackgroundAssetUploadRequest.class, primaryAccount.accountID)
+            beginUploadEditedBytesWithFingerprint:@"plain-edited"
+                                      fetchResult:@"plain-fetch"];
+        assert(nativePayload == payload + 3);
         GSSetNativeRouting(YES, @"test@example.com");
     }
     remoteMatch = YES;

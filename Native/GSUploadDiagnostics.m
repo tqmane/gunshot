@@ -9,6 +9,7 @@ static atomic_bool GSEnabled;
 static BOOL GSInstalled;
 static NSObject *GSLock;
 static NSMutableArray *GSEvents, *GSBindings;
+static NSMutableSet<NSValue *> *GSHookedMethods;
 static NSUInteger GSSequence;
 static void GSRecord(NSString *binding, id result, BOOL failed) {
     if (!atomic_load(&GSEnabled))
@@ -78,6 +79,10 @@ static void GSBind(NSString *name, NSString *selectorName, const char *encoding,
     [GSBindings addObject:@{@"binding" : label, @"matched" : @(matched)}];
     if (!matched)
         return;
+    // Skip re-wrapping a superclass Method already hooked during this install pass.
+    NSValue *key = [NSValue valueWithPointer:method];
+    if ([GSHookedMethods containsObject:key])
+        return;
     IMP original = method_getImplementation(method), replacement = NULL;
     if (kind == 0)
         replacement = imp_implementationWithBlock(^(id object) {
@@ -106,8 +111,11 @@ static void GSBind(NSString *name, NSString *selectorName, const char *encoding,
                 ((void (*)(id, SEL, BOOL, id, NSInteger))original)(object, selector, success,
                                                                    result, code);
             });
-    if (replacement)
+    if (replacement) {
         GSReplace(cls, selector, method, replacement);
+        [GSHookedMethods
+            addObject:[NSValue valueWithPointer:class_getInstanceMethod(cls, selector)]];
+    }
 }
 static void GSBindScotty(void) {
     NSString *name = @"_TtC84googlemac_iPhone_Shared_Photos_Upload_Request_Scotty_"
@@ -178,6 +186,7 @@ void GSInstallUploadDiagnostics(void) {
     GSLock = [NSObject new];
     GSEvents = [NSMutableArray array];
     GSBindings = [NSMutableArray array];
+    GSHookedMethods = [NSMutableSet set];
     for (NSString *name in @[
              @"GMUUploadRequest", @"GMUAssetUploadRequest", @"GMULivePhotoSingleUploadRequest",
              @"PHSLockedPhotoMediaUploadRequest", @"PHSLockedPhotoLivePhotoSingleUploadRequest"
