@@ -371,6 +371,10 @@ static IMP GSHookOwnOrInheritedMethod(Class cls, SEL selector, IMP replacement) 
 }
 
 static void GSInstallVisibilityGuard(void) {
+    if (@available(iOS 26.0, *)) {
+    } else {
+        return;
+    }
     if (GSVisibilityGuardInstalled)
         return;
     Class cls = GSPhotosTabControllerClass();
@@ -398,6 +402,10 @@ static void GSInstallVisibilityGuard(void) {
 
 __attribute__((constructor)) static void GSLoadPhotosGlassVisibilityGuard(void) {
     @autoreleasepool {
+        if (@available(iOS 26.0, *)) {
+        } else {
+            return;
+        }
         if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.google.Photos"] &&
             ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleExecutable"]
                 isEqual:@"GooglePhotos"])

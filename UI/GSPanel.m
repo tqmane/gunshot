@@ -63,7 +63,8 @@
 @implementation GSPanel
 - (void)viewDidLoad {
     [super viewDidLoad];
-    GSInstallPhotosGlass();
+    if (@available(iOS 26.0, *))
+        GSInstallPhotosGlass();
     GSInstallNativeRouting();
     GSInstallUploadDiagnostics();
     GSInstallUnlimitedStorage();
@@ -363,9 +364,16 @@
             @"rows" : @[ @11, @12 ],
             @"footer" : GSL(@"Troubleshoot compatibility. Tokens and media are never recorded.")
         }];
+    NSArray *appearanceRows = @[ @15 ];
+    if (GSIsGooglePhotos()) {
+        if (@available(iOS 26.0, *))
+            appearanceRows = @[ @15, @16, @19 ];
+        else
+            appearanceRows = @[ @15, @16 ];
+    }
     [groups addObject:@{
         @"title" : GSL(@"Appearance"),
-        @"rows" : GSIsGooglePhotos() ? @[ @15, @16, @19 ] : @[ @15 ],
+        @"rows" : appearanceRows,
         @"footer" : GSIsGooglePhotos()
             ? GSL(@"Reopen the profile menu to apply changes. Unlimited storage affects only the "
                   @"display; account limits and upload quality stay unchanged.")
