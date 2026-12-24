@@ -18,6 +18,18 @@ static NSMapTable *GSSynchronizers;
 static NSMutableDictionary *GSCounts;
 static BOOL GSInstalled, GSQualityAvailable, GSStackAvailable, GSSyncAvailable, GSPending,
     GSScheduled;
+static Class GSServerPhotoCls, GSBackupStatusDataCls;
+static Class GSServerPhotoClass(void) {
+    if (!GSServerPhotoCls)
+        GSServerPhotoCls = GSPhotosResolveClass(@"PHSServerPhoto", @"PHSServerPhoto");
+    return GSServerPhotoCls;
+}
+static Class GSBackupStatusDataClass(void) {
+    if (!GSBackupStatusDataCls)
+        GSBackupStatusDataCls = GSPhotosResolveClass(@"PHSOneUpInfoPanelBackupStatusData",
+                                                     @"PHSOneUpInfoPanelBackupStatusData");
+    return GSBackupStatusDataCls;
+}
 // The details stack builds its own quality text in the row factories below and
 // never reads the BackupStatusData subtitle. While one of those factories runs
 // on this thread, PHSServerPhoto.storagePolicy reads the original-quality
@@ -39,7 +51,8 @@ static unsigned char (*GSOriginalStoragePolicy)(id, SEL), (*GSOriginalQuotaCharg
 static int (*GSOriginalServerStoragePolicy)(id, SEL);
 static id (*GSOriginalStatusModel)(id, SEL), (*GSOriginalBackupRow)(id, SEL, id, id, id, id, id),
     (*GSOriginalStackModels)(id, SEL, id, id);
-static void (*GSOriginalBackupStatusUI)(id, SEL), (*GSOriginalSetStackModels)(id, SEL, id);
+static void (*GSOriginalBackupStatusUI)(id, SEL), (*GSOriginalUploadStatusEvent)(id, SEL, id),
+    (*GSOriginalSetStackModels)(id, SEL, id);
 // Probed wordings keyed by the native subtitle they were derived from.
 static NSMutableDictionary<NSString *, NSArray<NSString *> *> *GSSaverWordingCache;
 // The photo of the details controller that last opened the display scope
@@ -132,13 +145,13 @@ static void GSCaptureSynchronizer(id object) {
     });
 }
 static BOOL GSControllerBackedUp(id controller) {
-    return GSPhotosObjectHasMethod(controller, @"isBackedUp", "B16@0:8") &&
+    return GSPhotosObjectHasMethod(controller, @"isBackedUp", "B@:") &&
            ((BOOL(*)(id, SEL))objc_msgSend)(controller, NSSelectorFromString(@"isBackedUp"));
 }
 static BOOL GSPhotoModelReadable(id photo) {
-    return [photo isKindOfClass:NSClassFromString(@"PHSServerPhoto")] &&
-           GSPhotosObjectHasMethod(photo, @"hasOriginalBytes", "C16@0:8") &&
-           GSPhotosObjectHasMethod(photo, @"isPartialBackup", "B16@0:8");
+    return [photo isKindOfClass:GSServerPhotoClass()] &&
+           GSPhotosObjectHasMethod(photo, @"hasOriginalBytes", "C@:") &&
+           GSPhotosObjectHasMethod(photo, @"isPartialBackup", "B@:");
 }
 // Enum descriptor: Unknown=0, Yes=1, No=2, Maybe=3. Maybe is not Yes.
 static BOOL GSPhotoConfirmsOriginal(id photo) {
@@ -165,7 +178,7 @@ static BOOL GSHasConfirmedOriginal(id controller) {
     // uploads report Yes with a non-Standard storagePolicy, so the policy value is
     // recorded for diagnostics but does not gate the correction. The read is
     // native even when a row factory has the display override active.
-    if (GSPhotosObjectHasMethod(photo, @"storagePolicy", "C16@0:8")) {
+    if (GSPhotosObjectHasMethod(photo, @"storagePolicy", "C@:")) {
         GSNativeReads++;
         unsigned char policy = ((unsigned char (*)(id, SEL))objc_msgSend)(
             photo, NSSelectorFromString(@"storagePolicy"));
@@ -184,8 +197,7 @@ static id GSBackupStatus(id controller, SEL selector, IMP original) {
     NSString *backup = GSPhotosGetObject(status, @"backupStatus");
     if (![backup isKindOfClass:NSString.class])
         return status;
-    id replacement = [(PHSOneUpInfoPanelBackupStatusData *)[NSClassFromString(
-        @"PHSOneUpInfoPanelBackupStatusData") alloc]
+    id replacement = [(PHSOneUpInfoPanelBackupStatusData *)[GSBackupStatusDataClass() alloc]
         initWithBackupStatus:backup
         backupStatusSubtitle:GSL(@"Original quality (original data available)")
                learnMoreLink:@"https://support.google.com/photos/answer/6220791"];
@@ -468,8 +480,8 @@ static id GSReplacedText(id value, NSString *from, NSString *to, BOOL *changed) 
 // models, expanded content). Each is written back through its own setter.
 static NSArray<NSString *> *GSTextKeys(void) {
     return @[
-        @"title", @"subtitle", @"text", @"attributedText", @"attributedTitle", @"attributes",
-        @"expandedContent"
+        @"surtitle", @"title", @"subtitle", @"text", @"attributedText", @"attributedTitle",
+        @"attributes", @"expandedContent"
     ];
 }
 static id GSReplacedValue(id value, NSString *from, NSString *to, NSUInteger depth, BOOL *changed);
@@ -481,7 +493,7 @@ static BOOL GSReplaceInObject(id object, NSString *from, NSString *to, NSUIntege
         NSString *setter =
             [NSString stringWithFormat:@"set%@%@:", [[key substringToIndex:1] uppercaseString],
                                        [key substringFromIndex:1]];
-        if (!GSPhotosObjectHasMethod(object, key, "@16@0:8"))
+        if (!GSPhotosObjectHasMethod(object, key, "@@:"))
             continue;
         id value = GSPhotosGetObject(object, key);
         if (!value)
@@ -492,7 +504,7 @@ static BOOL GSReplaceInObject(id object, NSString *from, NSString *to, NSUIntege
             continue;
         // Nested models edited in place need no setter; a new value does.
         if (updated != value) {
-            if (!GSPhotosObjectHasMethod(object, setter, "v24@0:8@16"))
+            if (!GSPhotosObjectHasMethod(object, setter, "v@:@"))
                 continue;
             ((void (*)(id, SEL, id))objc_msgSend)(object, NSSelectorFromString(setter), updated);
         }
@@ -655,6 +667,33 @@ static void GSLeaveDisplay(NSUInteger entered, void *previousController) {
     GSDisplayScope -= entered;
     GSScopeController = previousController;
 }
+static id GSFinalizeBackupRow(id controller, NSUInteger entered, id candidatePhoto, id row) {
+    GSObserveRow(row);
+    Class serverCls = GSServerPhotoClass();
+    id photo =
+        (serverCls && [candidatePhoto isKindOfClass:serverCls])
+            ? candidatePhoto
+            : GSPhotosGetObject(GSPhotosGetObject(controller, @"extendedPhoto"), @"serverPhoto");
+    if (row && entered && GSPhotoConfirmsOriginal(photo)) {
+        NSArray *candidates = GSAllCandidates(controller);
+        GSRecordQualityCandidates(GSQualityCandidates(controller));
+        GSRecordRowShape(row, @"row", 0);
+        if (GSCorrectRow(row, candidates))
+            GSCount(@"stackRowCorrected");
+    }
+    if (entered)
+        GSSchedulePanelCorrection(controller);
+    return row;
+}
+static id GSFirstServerPhotoArg(NSArray *args) {
+    Class serverCls = GSServerPhotoClass();
+    if (!serverCls)
+        return nil;
+    for (id item in args)
+        if (item != NSNull.null && [item isKindOfClass:serverCls])
+            return item;
+    return nil;
+}
 // createBackupViewModel:mediaItem:serverPhoto:localAsset:storeResult: (five object arguments)
 static id GSBackupRow(id controller, SEL selector, id model, id item, id serverPhoto, id localAsset,
                       id storeResult) {
@@ -668,21 +707,7 @@ static id GSBackupRow(id controller, SEL selector, id model, id item, id serverP
     } @finally {
         GSLeaveDisplay(entered, previous);
     }
-    GSObserveRow(row);
-    id photo =
-        [serverPhoto isKindOfClass:NSClassFromString(@"PHSServerPhoto")]
-            ? serverPhoto
-            : GSPhotosGetObject(GSPhotosGetObject(controller, @"extendedPhoto"), @"serverPhoto");
-    if (row && entered && GSPhotoConfirmsOriginal(photo)) {
-        NSArray *candidates = GSAllCandidates(controller);
-        GSRecordQualityCandidates(GSQualityCandidates(controller));
-        GSRecordRowShape(row, @"row", 0);
-        if (GSCorrectRow(row, candidates))
-            GSCount(@"stackRowCorrected");
-    }
-    if (entered)
-        GSSchedulePanelCorrection(controller);
-    return row;
+    return GSFinalizeBackupRow(controller, entered, serverPhoto, row);
 }
 static id GSStackModels(id controller, SEL selector, id photo, id item) {
     void *previous = NULL;
@@ -703,6 +728,18 @@ static void GSBackupStatusUI(id controller, SEL selector) {
     NSUInteger entered = GSEnterDisplay(controller, &previous);
     @try {
         GSOriginalBackupStatusUI(controller, selector);
+    } @finally {
+        GSLeaveDisplay(entered, previous);
+    }
+    GSSchedulePanelCorrection(controller);
+    GSCorrectRows(controller, GSPhotosGetObject(controller, @"detailsStackViewModels"), NO);
+}
+static void GSUploadStatusEvent(id controller, SEL selector, id event) {
+    GSCount(@"stackBackupUpdates");
+    void *previous = NULL;
+    NSUInteger entered = GSEnterDisplay(controller, &previous);
+    @try {
+        GSOriginalUploadStatusEvent(controller, selector, event);
     } @finally {
         GSLeaveDisplay(entered, previous);
     }
@@ -846,7 +883,7 @@ static void GSRecordRowShape(id object, NSString *path, NSUInteger depth) {
     if ([object isKindOfClass:NSClassFromString(@"UIView")])
         return;
     for (NSString *key in GSTextKeys())
-        if (GSPhotosObjectHasMethod(object, key, "@16@0:8"))
+        if (GSPhotosObjectHasMethod(object, key, "@@:"))
             GSRecordRowShape(GSPhotosGetObject(object, key),
                              [NSString stringWithFormat:@"%@.%@", path, key], depth + 1);
 }
@@ -871,13 +908,13 @@ static void GSCorrectPanelView(id view, NSArray<NSString *> *candidates, NSStrin
                 continue;
             BOOL replaced = NO;
             if ([attributed isKindOfClass:NSAttributedString.class] &&
-                GSPhotosObjectHasMethod(view, @"setAttributedText:", "v24@0:8@16")) {
+                GSPhotosObjectHasMethod(view, @"setAttributedText:", "v@:@")) {
                 id value = GSReplacedText(attributed, from, to, &replaced);
                 if (replaced)
                     ((void (*)(id, SEL, id))objc_msgSend)(
                         view, NSSelectorFromString(@"setAttributedText:"), value);
             }
-            if (!replaced && GSPhotosObjectHasMethod(view, @"setText:", "v24@0:8@16")) {
+            if (!replaced && GSPhotosObjectHasMethod(view, @"setText:", "v@:@")) {
                 ((void (*)(id, SEL, id))objc_msgSend)(
                     view, NSSelectorFromString(@"setText:"),
                     [text stringByReplacingOccurrencesOfString:from withString:to]);
@@ -950,53 +987,191 @@ static IMP GSReplace(Class cls, NSString *name, IMP replacement) {
         method_setImplementation(method, replacement);
     return original;
 }
+static void GSBindDynamicBackupFactory(Class details, Method method) {
+    SEL s = method_getName(method);
+    NSString *name = NSStringFromSelector(s);
+    IMP old = method_getImplementation(method);
+    if (GSPhotosMethodMatches(method, "@@:@")) {
+        GSReplace(details, name, imp_implementationWithBlock(^id(id c, id a0) {
+                      GSCount(@"stackBackupRows");
+                      void *prev = NULL;
+                      NSUInteger entered = GSEnterDisplay(c, &prev);
+                      id row = nil;
+                      @try {
+                          row = ((id(*)(id, SEL, id))old)(c, s, a0);
+                      } @finally {
+                          GSLeaveDisplay(entered, prev);
+                      }
+                      return GSFinalizeBackupRow(
+                          c, entered, GSFirstServerPhotoArg(@[ a0 ?: NSNull.null ]), row);
+                  }));
+    } else if (GSPhotosMethodMatches(method, "@@:@@")) {
+        GSReplace(details, name, imp_implementationWithBlock(^id(id c, id a0, id a1) {
+                      GSCount(@"stackBackupRows");
+                      void *prev = NULL;
+                      NSUInteger entered = GSEnterDisplay(c, &prev);
+                      id row = nil;
+                      @try {
+                          row = ((id(*)(id, SEL, id, id))old)(c, s, a0, a1);
+                      } @finally {
+                          GSLeaveDisplay(entered, prev);
+                      }
+                      return GSFinalizeBackupRow(
+                          c, entered,
+                          GSFirstServerPhotoArg(@[ a0 ?: NSNull.null, a1 ?: NSNull.null ]), row);
+                  }));
+    } else if (GSPhotosMethodMatches(method, "@@:@@@")) {
+        GSReplace(details, name, imp_implementationWithBlock(^id(id c, id a0, id a1, id a2) {
+                      GSCount(@"stackBackupRows");
+                      void *prev = NULL;
+                      NSUInteger entered = GSEnterDisplay(c, &prev);
+                      id row = nil;
+                      @try {
+                          row = ((id(*)(id, SEL, id, id, id))old)(c, s, a0, a1, a2);
+                      } @finally {
+                          GSLeaveDisplay(entered, prev);
+                      }
+                      return GSFinalizeBackupRow(
+                          c, entered,
+                          GSFirstServerPhotoArg(
+                              @[ a0 ?: NSNull.null, a1 ?: NSNull.null, a2 ?: NSNull.null ]),
+                          row);
+                  }));
+    } else if (GSPhotosMethodMatches(method, "@@:@@@@")) {
+        GSReplace(details, name, imp_implementationWithBlock(^id(id c, id a0, id a1, id a2, id a3) {
+                      GSCount(@"stackBackupRows");
+                      void *prev = NULL;
+                      NSUInteger entered = GSEnterDisplay(c, &prev);
+                      id row = nil;
+                      @try {
+                          row = ((id(*)(id, SEL, id, id, id, id))old)(c, s, a0, a1, a2, a3);
+                      } @finally {
+                          GSLeaveDisplay(entered, prev);
+                      }
+                      return GSFinalizeBackupRow(c, entered, GSFirstServerPhotoArg(@[
+                                                     a0 ?: NSNull.null, a1 ?: NSNull.null,
+                                                     a2 ?: NSNull.null, a3 ?: NSNull.null
+                                                 ]),
+                                                 row);
+                  }));
+    } else if (GSPhotosMethodMatches(method, "@@:@@@@@")) {
+        GSReplace(details, name,
+                  imp_implementationWithBlock(^id(id c, id a0, id a1, id a2, id a3, id a4) {
+                      GSCount(@"stackBackupRows");
+                      void *prev = NULL;
+                      NSUInteger entered = GSEnterDisplay(c, &prev);
+                      id row = nil;
+                      @try {
+                          row = ((id(*)(id, SEL, id, id, id, id, id))old)(c, s, a0, a1, a2, a3, a4);
+                      } @finally {
+                          GSLeaveDisplay(entered, prev);
+                      }
+                      return GSFinalizeBackupRow(
+                          c, entered, GSFirstServerPhotoArg(@[
+                              a0 ?: NSNull.null, a1 ?: NSNull.null, a2 ?: NSNull.null,
+                              a3 ?: NSNull.null, a4 ?: NSNull.null
+                          ]),
+                          row);
+                  }));
+    } else if (GSPhotosMethodMatches(method, "@@:@@@@@@")) {
+        GSReplace(details, name,
+                  imp_implementationWithBlock(^id(id c, id a0, id a1, id a2, id a3, id a4, id a5) {
+                      GSCount(@"stackBackupRows");
+                      void *prev = NULL;
+                      NSUInteger entered = GSEnterDisplay(c, &prev);
+                      id row = nil;
+                      @try {
+                          row = ((id(*)(id, SEL, id, id, id, id, id, id))old)(c, s, a0, a1, a2, a3,
+                                                                              a4, a5);
+                      } @finally {
+                          GSLeaveDisplay(entered, prev);
+                      }
+                      return GSFinalizeBackupRow(
+                          c, entered, GSFirstServerPhotoArg(@[
+                              a0 ?: NSNull.null, a1 ?: NSNull.null, a2 ?: NSNull.null,
+                              a3 ?: NSNull.null, a4 ?: NSNull.null, a5 ?: NSNull.null
+                          ]),
+                          row);
+                  }));
+    }
+}
 static void GSInstallStackQuality(Class details) {
-    Class photo = NSClassFromString(@"PHSServerPhoto"),
-          extended = NSClassFromString(@"PHSExtendedPhoto");
+    Class photo = GSServerPhotoClass(),
+          extended = GSPhotosResolveClass(@"PHSExtendedPhoto", @"PHSExtendedPhoto"),
+          rowModel = GSPhotosResolveClass(@"PHSOneUpInfoPanelDetailsStackViewModel",
+                                          @"PHSOneUpInfoPanelDetailsStackViewModel");
+    if (!rowModel || !GSPhotosHasMethod(photo, @"hasOriginalBytes", "C@:") ||
+        !GSPhotosHasMethod(photo, @"isPartialBackup", "B@:"))
+        return;
     NSString *factory = @"createBackupViewModel:mediaItem:serverPhoto:localAsset:storeResult:";
-    if (!NSClassFromString(@"PHSOneUpInfoPanelDetailsStackViewModel") ||
-        !GSPhotosHasMethod(details, factory, "@56@0:8@16@24@32@40@48") ||
-        !GSPhotosHasMethod(photo, @"hasOriginalBytes", "C16@0:8") ||
-        !GSPhotosHasMethod(photo, @"isPartialBackup", "B16@0:8"))
+    BOOL hasFactory = GSPhotosHasMethod(details, factory, "@@:@@@@@");
+    NSMutableArray<NSValue *> *dynamicFactories = [NSMutableArray array];
+    if (!hasFactory) {
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(details, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            const char *selName = sel_getName(method_getName(methods[i]));
+            if (strncmp(selName, "createBackupViewModel:", 22) == 0 &&
+                (GSPhotosMethodMatches(methods[i], "@@:@") ||
+                 GSPhotosMethodMatches(methods[i], "@@:@@") ||
+                 GSPhotosMethodMatches(methods[i], "@@:@@@") ||
+                 GSPhotosMethodMatches(methods[i], "@@:@@@@") ||
+                 GSPhotosMethodMatches(methods[i], "@@:@@@@@") ||
+                 GSPhotosMethodMatches(methods[i], "@@:@@@@@@")))
+                [dynamicFactories addObject:[NSValue valueWithPointer:methods[i]]];
+        }
+        if (methods)
+            free(methods);
+    }
+    if (!hasFactory && !dynamicFactories.count &&
+        !GSPhotosHasMethod(details, @"setDetailsStackViewModels:", "v@:@") &&
+        !GSPhotosHasMethod(details,
+                           @"createStackViewModelsForExtendedPhoto:preferredMediaItem:", "@@:@@"))
         return;
     GSObservedRowClasses = [NSMutableOrderedSet orderedSet];
     GSPanelTexts = [NSMutableOrderedSet orderedSet];
     GSRowTexts = [NSMutableOrderedSet orderedSet];
     GSPanelViewClasses = [NSMutableOrderedSet orderedSet];
     // Inherited from UIViewController; GSReplace shadows it on the details class only.
-    if (GSPhotosHasMethod(details, @"viewDidLayoutSubviews", "v16@0:8"))
+    if (GSPhotosHasMethod(details, @"viewDidLayoutSubviews", "v@:"))
         GSOriginalPanelLayout =
             (void *)GSReplace(details, @"viewDidLayoutSubviews", (IMP)GSPanelLayout);
-    GSOriginalBackupRow = (void *)GSReplace(details, factory, (IMP)GSBackupRow);
-    // The row subtitle enters through these initializers only (no getter exists).
-    Class rowModel = NSClassFromString(@"PHSOneUpInfoPanelDetailsStackViewModel");
-    if (GSPhotosHasMethod(rowModel, @"initWithTitle:subtitle:", "@32@0:8@16@24"))
+    if (hasFactory)
+        GSOriginalBackupRow = (void *)GSReplace(details, factory, (IMP)GSBackupRow);
+    else
+        for (NSValue *val in dynamicFactories)
+            GSBindDynamicBackupFactory(details, (Method)val.pointerValue);
+    // The row subtitle enters through these initializers only when no getter exists.
+    if (GSPhotosHasMethod(rowModel, @"initWithTitle:subtitle:", "@@:@@"))
         GSOriginalRowInitSubtitle =
             (void *)GSReplace(rowModel, @"initWithTitle:subtitle:", (IMP)GSRowInitSubtitle);
-    if (GSPhotosHasMethod(rowModel, @"initWithTitle:subtitle:icon:", "@40@0:8@16@24@32"))
+    if (GSPhotosHasMethod(rowModel, @"initWithTitle:subtitle:icon:", "@@:@@@"))
         GSOriginalRowInitSubtitleIcon = (void *)GSReplace(
             rowModel, @"initWithTitle:subtitle:icon:", (IMP)GSRowInitSubtitleIcon);
     // Optional: the policy getter is the display source; the rest identify the path.
-    if (GSPhotosHasMethod(photo, @"storagePolicy", "C16@0:8"))
+    if (GSPhotosHasMethod(photo, @"storagePolicy", "C@:"))
         GSOriginalStoragePolicy =
             (void *)GSReplace(photo, @"storagePolicy", (IMP)GSDisplayStoragePolicy);
-    if (GSPhotosHasMethod(photo, @"quotaChargeable", "C16@0:8"))
+    if (GSPhotosHasMethod(photo, @"quotaChargeable", "C@:"))
         GSOriginalQuotaChargeable =
             (void *)GSReplace(photo, @"quotaChargeable", (IMP)GSDisplayQuotaChargeable);
-    if (GSPhotosHasMethod(extended, @"serverStoragePolicy", "i16@0:8"))
+    if (GSPhotosHasMethod(extended, @"serverStoragePolicy", "i@:"))
         GSOriginalServerStoragePolicy =
             (void *)GSReplace(extended, @"serverStoragePolicy", (IMP)GSCountedServerStoragePolicy);
-    if (GSPhotosHasMethod(extended, @"needsFullBackup", "B16@0:8"))
+    if (GSPhotosHasMethod(extended, @"needsFullBackup", "B@:"))
         GSOriginalNeedsFullBackup =
             (void *)GSReplace(extended, @"needsFullBackup", (IMP)GSCountedNeedsFullBackup);
-    if (GSPhotosHasMethod(details, @"setDetailsStackViewModels:", "v24@0:8@16"))
+    if (GSPhotosHasMethod(details, @"setDetailsStackViewModels:", "v@:@"))
         GSOriginalSetStackModels =
             (void *)GSReplace(details, @"setDetailsStackViewModels:", (IMP)GSSetStackModels);
-    if (GSPhotosHasMethod(details, @"updateBackupStatusUI", "v16@0:8"))
+    if (GSPhotosHasMethod(details, @"updateBackupStatusUI", "v@:"))
         GSOriginalBackupStatusUI =
             (void *)GSReplace(details, @"updateBackupStatusUI", (IMP)GSBackupStatusUI);
-    if (GSPhotosHasMethod(
-            details, @"createStackViewModelsForExtendedPhoto:preferredMediaItem:", "@32@0:8@16@24"))
+    if (GSPhotosHasMethod(details, @"updateUploadStatusWithEvent:", "v@:@"))
+        GSOriginalUploadStatusEvent =
+            (void *)GSReplace(details, @"updateUploadStatusWithEvent:", (IMP)GSUploadStatusEvent);
+    if (GSPhotosHasMethod(details,
+                          @"createStackViewModelsForExtendedPhoto:preferredMediaItem:", "@@:@@"))
         GSOriginalStackModels = (void *)GSReplace(
             details,
             @"createStackViewModelsForExtendedPhoto:preferredMediaItem:", (IMP)GSStackModels);
@@ -1012,15 +1187,16 @@ void GSInstallPhotosIntegration(void) {
     GSCounts = [NSMutableDictionary dictionary];
     GSSynchronizers = [NSMapTable strongToStrongObjectsMapTable];
     GSInstalled = YES;
-    Class sync = NSClassFromString(@"PHSUserItemsSynchronizer");
+    (void)GSServerPhotoClass();
+    Class model = GSBackupStatusDataClass();
+    Class sync = GSPhotosResolveClass(@"PHSUserItemsSynchronizer", @"PHSUserItemsSynchronizer");
     Method fetch = class_getInstanceMethod(sync, NSSelectorFromString(@"fetchData"));
     Method account = class_getInstanceMethod(sync, NSSelectorFromString(@"accountID"));
-    if (fetch && account && !strcmp(method_getTypeEncoding(fetch), "v16@0:8") &&
-        !strcmp(method_getTypeEncoding(account), "@16@0:8")) {
+    if (GSPhotosMethodMatches(fetch, "v@:") && GSPhotosMethodMatches(account, "@@:")) {
         for (NSString *name in @[ @"fetchData", @"fetchDataSoft" ]) {
             SEL s = NSSelectorFromString(name);
             Method m = class_getInstanceMethod(sync, s);
-            if (!m || strcmp(method_getTypeEncoding(m), "v16@0:8"))
+            if (!GSPhotosMethodMatches(m, "v@:"))
                 continue;
             IMP old = method_getImplementation(m);
             method_setImplementation(m, imp_implementationWithBlock(^(id object) {
@@ -1030,20 +1206,18 @@ void GSInstallPhotosIntegration(void) {
         }
         GSSyncAvailable = YES;
     }
-    BOOL modern = GSPhotosHasMethod(NSClassFromString(@"PHSOneUpInfoPanelDetailsViewController"),
-                                    @"getBackupStatusModelData", "@16@0:8") &&
-                  GSPhotosHasMethod(NSClassFromString(@"PHSOneUpInfoPanelBackupStatusData"),
-                                    @"initWithBackupStatus:backupStatusSubtitle:learnMoreLink:",
-                                    "@40@0:8@16@24@32");
+    Class details = GSPhotosResolveClass(@"PHSOneUpInfoPanelDetailsViewController",
+                                         @"PHSOneUpInfoPanelDetailsViewController");
+    BOOL modern = GSPhotosHasMethod(details, @"getBackupStatusModelData", "@@:") &&
+                  GSPhotosHasMethod(
+                      model, @"initWithBackupStatus:backupStatusSubtitle:learnMoreLink:", "@@:@@@");
     if (!modern) {
-        Class details = NSClassFromString(@"PHSOneUpInfoPanelDetailsViewController");
         SEL status = NSSelectorFromString(@"modelForBackedupStatus"),
             factory = NSSelectorFromString(
                 @"contentViewModelWithTitle:subtitle:subtitleContainsHTML:image:");
         Method sm = class_getInstanceMethod(details, status),
                fm = class_getInstanceMethod(details, factory);
-        if (sm && fm && !strcmp(method_getTypeEncoding(sm), "@16@0:8") &&
-            !strcmp(method_getTypeEncoding(fm), "@44@0:8@16@24B32@36")) {
+        if (GSPhotosMethodMatches(sm, "@@:") && GSPhotosMethodMatches(fm, "@@:@@B@")) {
             IMP oldStatus = method_getImplementation(sm), oldFactory = method_getImplementation(fm);
             IMP replacement = imp_implementationWithBlock(^id(id controller, id title, id subtitle,
                                                               BOOL html, id image) {
@@ -1074,15 +1248,12 @@ void GSInstallPhotosIntegration(void) {
         }
         return;
     }
-    Class details = NSClassFromString(@"PHSOneUpInfoPanelDetailsViewController"),
-          model = NSClassFromString(@"PHSOneUpInfoPanelBackupStatusData");
     SEL s = NSSelectorFromString(@"getBackupStatusModelData");
     Method m = class_getInstanceMethod(details, s),
            init = class_getInstanceMethod(
                model,
                NSSelectorFromString(@"initWithBackupStatus:backupStatusSubtitle:learnMoreLink:"));
-    if (m && init && !strcmp(method_getTypeEncoding(m), "@16@0:8") &&
-        !strcmp(method_getTypeEncoding(init), "@40@0:8@16@24@32")) {
+    if (GSPhotosMethodMatches(m, "@@:") && GSPhotosMethodMatches(init, "@@:@@@")) {
         IMP old = method_getImplementation(m);
         GSOriginalStatusModel = (void *)old;
         method_setImplementation(m, imp_implementationWithBlock(^id(id controller) {

@@ -215,6 +215,7 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
 - (void)finishUpload;
 - (void)beginUploadMediaRequestWithFingerprint:(id)fingerprint;
 - (void)beginUploadEditedBytesWithFingerprint:(id)fingerprint fetchResult:(id)fetchResult;
+- (void)beginUploadFuturePayloadWithFingerprint:(id)fingerprint context:(id)context extra:(id)extra;
 #ifdef GS_TEST_LEGACY
 - (void)handleErrorWithCode:(NSInteger)code;
 #else
@@ -274,6 +275,15 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
     nativePayload++;
     [self blueprintDidComplete:YES mediaItem:nil error:nil];
 }
+- (void)beginUploadFuturePayloadWithFingerprint:(id)fingerprint
+                                        context:(id)context
+                                          extra:(id)extra {
+    (void)fingerprint;
+    (void)context;
+    (void)extra;
+    nativePayload++;
+    [self blueprintDidComplete:YES mediaItem:nil error:nil];
+}
 - (void)blueprintDidComplete:(_Bool)success mediaItem:(id)item error:(id)error {
     if (success && !error)
         successes++;
@@ -316,6 +326,27 @@ NSString *GSImportFiles(NSArray *files, NSString *account, NSString *quality, NS
         successes++;
     else
         failures++;
+}
+@end
+// Simulates a newly introduced standalone GMU*UploadRequest subclass in a future Google Photos update.
+@interface GMUFutureBurstUploadRequest : GMUUploadRequest <ProgressRequest>
+@property (nonatomic, strong) PHAsset *asset;
+- (void)start;
+- (_Bool)shouldTimeout;
+- (void)cancel;
+@end
+@implementation GMUFutureBurstUploadRequest
+- (void)start {
+    nativeStarts++;
+    if (remoteMatch)
+        [self didCompleteWithSuccess:YES resultantMediaItem:nil GS_ERROR_LABEL:GS_NO_ERROR];
+    else
+        [self startFetcher];
+}
+- (_Bool)shouldTimeout {
+    return YES;
+}
+- (void)cancel {
 }
 @end
 static id Request(Class c, id account) {
@@ -575,22 +606,19 @@ int main(void) {
         assert(!GSNativeIdentityMatches((NSString *)primaryAccount.accountID));
 
 #ifndef GS_TEST_LEGACY
-        Class sc =
-            objc_allocateClassPair(NSObject.class,
-                                   "_TtC84googlemac_iPhone_Shared_Photos_Upload_Request_Scotty_"
-                                   "ScottyUploadServiceImpl_ImplLib23ScottyUploadServiceImpl",
-                                   0);
+        Class sc = objc_allocateClassPair(
+            NSObject.class, "_TtC29Photos_Relocated_Upload_ModV223ScottyUploadServiceImpl", 0);
         SEL upload =
             NSSelectorFromString(@"uploadWithAsset:shouldAllowCellular:useBackgroundSession:start:"
                                  @"progress:onDataReleased:completionHandler:");
         SEL stateless = NSSelectorFromString(
             @"statelessUploadWithAsset:shouldAllowCellular:progress:completionHandler:");
         class_addMethod(sc, upload, (IMP)Scotty,
-                        "v64@0:8@\"GMUUploadAsset\"16B24B28@?<v@?B>32@?<v@?d>40@?<v@?>48@?<v@?@"
+                        "v64@0:8@\"GMUAssetPayload\"16B24B28@?<v@?B>32@?<v@?d>40@?<v@?>48@?<v@?@"
                         "\"NSData\"@\"NSError\">56");
         class_addMethod(
             sc, stateless, (IMP)Stateless,
-            "v44@0:8@\"GMUUploadAsset\"16B24@?<v@?d>28@?<v@?@\"NSData\"@\"NSError\">36");
+            "v44@0:8@\"GMUAssetPayload\"16B24@?<v@?d>28@?<v@?@\"NSData\"@\"NSError\">36");
         objc_registerClassPair(sc);
 #endif
 
@@ -746,6 +774,35 @@ int main(void) {
         CheckProgress();
         CheckBackground();
         CheckOverlappingReconciliation();
+        // Verify dynamic discovery of future beginUpload* selectors and new GMU*UploadRequest classes.
+        {
+            NSUInteger payloadBefore = nativePayload;
+            NSUInteger blockedBefore =
+                [GSBackupRequestsSnapshot()[@"nativePayloadBlocked"] unsignedIntegerValue];
+            NSUInteger failBefore = failures;
+            [Request(GMUBackgroundAssetUploadRequest.class, primaryAccount.accountID)
+                beginUploadFuturePayloadWithFingerprint:@"fp"
+                                                context:@"ctx"
+                                                  extra:@"extra"];
+            assert(nativePayload == payloadBefore && failures == failBefore + 1 &&
+                   [GSBackupRequestsSnapshot()[@"nativePayloadBlocked"] unsignedIntegerValue] ==
+                       blockedBefore + 1);
+            GSSetNativeRouting(NO, nil);
+            [Request(GMUBackgroundAssetUploadRequest.class, primaryAccount.accountID)
+                beginUploadFuturePayloadWithFingerprint:@"fp"
+                                                context:@"ctx"
+                                                  extra:@"extra"];
+            assert(nativePayload == payloadBefore + 1);
+            GSSetNativeRouting(YES, @"test@example.com");
+
+            NSUInteger queuedBefore = queued, succBefore = successes, startsBefore = nativeStarts;
+            remoteMatch = YES;
+            id burst = Request(GMUFutureBurstUploadRequest.class, primaryAccount.accountID);
+            [burst start];
+            Drain(succBefore + failures + 1);
+            assert(queued == queuedBefore + 1 && successes == succBefore + 1 &&
+                   nativeStarts == startsBefore + 1 && nativePayload == payloadBefore + 1);
+        }
         NSLog(@"PASS native manual UI through Go and native completion, automatic request handoff, "
               @"background video and live-upload proxying, original resources, account binding, "
               @"duplicate start, cancellation and native fallback blocking");

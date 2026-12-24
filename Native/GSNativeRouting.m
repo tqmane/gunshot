@@ -82,7 +82,8 @@ static void GSRoute(id localAssets) {
             PHAsset *asset = nil;
             if ([local isKindOfClass:PHAsset.class])
                 asset = local;
-            else if ([local isKindOfClass:NSClassFromString(@"PHSLocalAsset")]) {
+            else if ([local
+                         isKindOfClass:GSPhotosResolveClass(@"PHSLocalAsset", @"PHSLocalAsset")]) {
                 if (((BOOL(*)(id, SEL))objc_msgSend)(local, NSSelectorFromString(@"isLocked"))) {
                     valid = NO;
                     break;
@@ -197,26 +198,28 @@ void GSInstallNativeRouting(void) {
     // Called on the main thread when installing the app's GoToHP launcher.
     if (GSInstalled || !GSIsGooglePhotos() || !GSPhotosHostSupported())
         return;
-    Class behavior = NSClassFromString(@"PHSBackupActionBehaviorImpl");
-    Class grid = NSClassFromString(@"PHSActionsGridModel");
-    Class local = NSClassFromString(@"PHSLocalAsset");
+    Class behavior =
+        GSPhotosResolveClass(@"PHSBackupActionBehaviorImpl", @"PHSBackupActionBehaviorImpl");
+    Class grid = GSPhotosResolveClass(@"PHSActionsGridModel", @"PHSActionsGridModel");
+    Class local = GSPhotosResolveClass(@"PHSLocalAsset", @"PHSLocalAsset");
     SEL selector = NSSelectorFromString(@"backupLocalAssets:");
     Method a = class_getInstanceMethod(behavior, selector),
            b = class_getInstanceMethod(grid, selector);
     Method asset = class_getInstanceMethod(local, NSSelectorFromString(@"phAsset"));
     Method locked = class_getInstanceMethod(local, NSSelectorFromString(@"isLocked"));
-    if (!a || !b || !asset || !locked || strcmp(method_getTypeEncoding(a), "v24@0:8@16") ||
-        strcmp(method_getTypeEncoding(b), "v24@0:8@16") ||
-        strcmp(method_getTypeEncoding(asset), "@16@0:8") ||
-        strcmp(method_getTypeEncoding(locked), "B16@0:8"))
+    if (!GSPhotosMethodMatches(asset, "@@:") || !GSPhotosMethodMatches(locked, "B@:"))
         return;
-    IMP origA = method_getImplementation(a);
-    IMP origB = method_getImplementation(b);
-    GSBackupOriginal = (void *)origA;
-    GSGridBackupOriginal = (void *)origB;
-    if (!class_addMethod(behavior, selector, (IMP)GSBackup, method_getTypeEncoding(a)))
-        method_setImplementation(class_getInstanceMethod(behavior, selector), (IMP)GSBackup);
-    if (b != a) {
+    BOOL hasBehavior = GSPhotosMethodMatches(a, "v@:@");
+    BOOL hasGrid = GSPhotosMethodMatches(b, "v@:@");
+    if (!hasBehavior && !hasGrid)
+        return;
+    if (hasBehavior) {
+        GSBackupOriginal = (void *)method_getImplementation(a);
+        if (!class_addMethod(behavior, selector, (IMP)GSBackup, method_getTypeEncoding(a)))
+            method_setImplementation(class_getInstanceMethod(behavior, selector), (IMP)GSBackup);
+    }
+    if (hasGrid && b != a) {
+        GSGridBackupOriginal = (void *)method_getImplementation(b);
         if (!class_addMethod(grid, selector, (IMP)GSGridBackup, method_getTypeEncoding(b)))
             method_setImplementation(class_getInstanceMethod(grid, selector), (IMP)GSGridBackup);
     }

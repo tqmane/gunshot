@@ -13,6 +13,9 @@
 //    process with EXC_GUARD (GUARD_TYPE_FD) on close(0).
 static NSURL *(*GSOriginalAppGroupContainer)(id, SEL, NSString *);
 static void *(*GSOriginalARIUploaderInit)(void *, SEL, id, id, id);
+static void (*GSOriginalARIUploadNext)(id, SEL);
+static void (*GSOriginalARIUploadInterval)(id, SEL, NSInteger);
+static Ivar GSARIFileUtilityIvar;
 static NSLock *GSAppGroupLock;
 static NSMutableDictionary<NSString *, NSURL *> *GSAppGroupCache;
 static NSURL *GSAppGroupsOverrideRoot;
@@ -97,6 +100,27 @@ static void *GSARIUploaderInit(void *object, SEL selector, id service, id fileUt
     return GSOriginalARIUploaderInit(object, selector, service, fileUtility, queue);
 }
 
+static BOOL GSARIHasFileUtility(id uploader) {
+    if (!uploader || !GSARIFileUtilityIvar)
+        return YES;
+    if (object_getIvar(uploader, GSARIFileUtilityIvar) != nil)
+        return YES;
+    atomic_store(&GSARIGuardTriggered, YES);
+    return NO;
+}
+
+static void GSARIUploadNext(id uploader, SEL selector) {
+    if (!GSARIHasFileUtility(uploader))
+        return;
+    GSOriginalARIUploadNext(uploader, selector);
+}
+
+static void GSARIUploadInterval(id uploader, SEL selector, NSInteger seconds) {
+    if (!GSARIHasFileUtility(uploader))
+        return;
+    GSOriginalARIUploadInterval(uploader, selector, seconds);
+}
+
 void GSInstallSideloadAppGroups(void) {
     const char *liveContainer = getenv("LC_HOME_PATH");
     if ((liveContainer && *liveContainer) || !GSPhotosHostSupported())
@@ -105,22 +129,47 @@ void GSInstallSideloadAppGroups(void) {
         Class managerClass = GSAppGroupsOverrideManagerClass ?: NSFileManager.class;
         SEL selector = @selector(containerURLForSecurityApplicationGroupIdentifier:);
         if (!GSOriginalAppGroupContainer &&
-            GSPhotosHasMethod(managerClass, @"containerURLForSecurityApplicationGroupIdentifier:",
-                              "@24@0:8@16")) {
+            GSPhotosHasMethod(managerClass,
+                              @"containerURLForSecurityApplicationGroupIdentifier:", "@@:@")) {
             GSAppGroupLock = [NSLock new];
             GSAppGroupCache = [NSMutableDictionary dictionary];
             Method method = class_getInstanceMethod(managerClass, selector);
             GSOriginalAppGroupContainer = (void *)method_getImplementation(method);
-            class_replaceMethod(managerClass, selector, (IMP)GSAppGroupContainerURL, "@24@0:8@16");
+            class_replaceMethod(managerClass, selector, (IMP)GSAppGroupContainerURL,
+                                method_getTypeEncoding(method));
         }
-        Class uploader = NSClassFromString(@"ARIUploader");
-        if (!GSOriginalARIUploaderInit &&
-            GSPhotosHasMethod(uploader,
-                              @"initWithService:fileUtility:queue:", "@40@0:8@16@24@32")) {
+        Class uploader = GSPhotosResolveClass(@"ARIUploader", @"ARIUploader");
+        if (uploader && !GSOriginalARIUploaderInit &&
+            GSPhotosHasMethod(uploader, @"initWithService:fileUtility:queue:", "@@:@@@")) {
             SEL initSel = NSSelectorFromString(@"initWithService:fileUtility:queue:");
-            GSOriginalARIUploaderInit =
-                (void *)method_getImplementation(class_getInstanceMethod(uploader, initSel));
-            class_replaceMethod(uploader, initSel, (IMP)GSARIUploaderInit, "@40@0:8@16@24@32");
+            Method method = class_getInstanceMethod(uploader, initSel);
+            GSOriginalARIUploaderInit = (void *)method_getImplementation(method);
+            class_replaceMethod(uploader, initSel, (IMP)GSARIUploaderInit,
+                                method_getTypeEncoding(method));
+        }
+        // Fallback guard if a future update changes ARIUploader's initializer parameters:
+        // inspect _fileUtility before upload methods can wrap fd 0.
+        if (uploader && !GSARIFileUtilityIvar) {
+            Ivar ivar = class_getInstanceVariable(uploader, "_fileUtility");
+            const char *enc = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+            if (enc && enc[0] == '@') {
+                GSARIFileUtilityIvar = ivar;
+                if (!GSOriginalARIUploadNext && GSPhotosHasMethod(uploader, @"uploadNext", "v@:")) {
+                    SEL nextSel = NSSelectorFromString(@"uploadNext");
+                    Method method = class_getInstanceMethod(uploader, nextSel);
+                    GSOriginalARIUploadNext = (void *)method_getImplementation(method);
+                    class_replaceMethod(uploader, nextSel, (IMP)GSARIUploadNext,
+                                        method_getTypeEncoding(method));
+                }
+                if (!GSOriginalARIUploadInterval &&
+                    GSPhotosHasMethod(uploader, @"uploadWithMinimumIntervalSeconds:", "v@:q")) {
+                    SEL intervalSel = NSSelectorFromString(@"uploadWithMinimumIntervalSeconds:");
+                    Method method = class_getInstanceMethod(uploader, intervalSel);
+                    GSOriginalARIUploadInterval = (void *)method_getImplementation(method);
+                    class_replaceMethod(uploader, intervalSel, (IMP)GSARIUploadInterval,
+                                        method_getTypeEncoding(method));
+                }
+            }
         }
     }
 }
@@ -132,9 +181,11 @@ NSDictionary *GSSideloadAppGroupsSnapshot(void) {
         count = GSAppGroupCache.count;
         [GSAppGroupLock unlock];
     }
+    BOOL ariGuarded = GSOriginalARIUploaderInit != NULL || GSOriginalARIUploadNext != NULL ||
+                      GSOriginalARIUploadInterval != NULL;
     return @{
         @"containerHook" : @(GSOriginalAppGroupContainer != NULL),
-        @"ariUploaderGuard" : @(GSOriginalARIUploaderInit != NULL),
+        @"ariUploaderGuard" : @(ariGuarded),
         @"fallbackUsed" : @(atomic_load(&GSAppGroupFallbackUsed)),
         @"ariGuardTriggered" : @(atomic_load(&GSARIGuardTriggered)),
         @"fallbackGroupCount" : @(count)

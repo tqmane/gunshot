@@ -17,13 +17,19 @@ static id GSViewingAccount(id object, SEL selector) {
     return GSViewingAccountOriginal(object, selector);
 }
 static id GSIdentity(id account) {
-    if (![account isKindOfClass:NSClassFromString(@"PHSAccount")])
+    if (!account)
         return nil;
-    Ivar ivar = class_getInstanceVariable(NSClassFromString(@"PHSAccount"), "_ssoIdentity");
-    if (!ivar || strcmp(ivar_getTypeEncoding(ivar), "@\"<SSOIdentity>\""))
+    Class accountClass = GSPhotosResolveClass(@"PHSAccount", @"PHSAccount");
+    if (accountClass && ![account isKindOfClass:accountClass])
         return nil;
-    id identity = object_getIvar(account, ivar);
-    if (!GSPhotosObjectHasMethod(identity, @"hasValidAuth", "B16@0:8") ||
+    id identity = GSPhotosGetObject(account, @"ssoIdentity");
+    if (!identity) {
+        Ivar ivar = class_getInstanceVariable(object_getClass(account), "_ssoIdentity");
+        const char *enc = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+        if (enc && enc[0] == '@')
+            identity = object_getIvar(account, ivar);
+    }
+    if (!GSPhotosObjectHasMethod(identity, @"hasValidAuth", "B@:") ||
         !((BOOL(*)(id, SEL))objc_msgSend)(identity, NSSelectorFromString(@"hasValidAuth")))
         return nil;
     return identity;
@@ -57,9 +63,9 @@ void GSInstallNativeAccount(void) {
             isEqual:@"GooglePhotos"] ||
         !GSPhotosHostSupported())
         return;
-    Class cls = NSClassFromString(@"PHSAccountManagerImpl");
+    Class cls = GSPhotosResolveClass(@"PHSAccountManagerImpl", @"PHSAccountManagerImpl");
     Method method = class_getInstanceMethod(cls, NSSelectorFromString(@"viewingAccount"));
-    if (!method || strcmp(method_getTypeEncoding(method), "@16@0:8"))
+    if (!GSPhotosMethodMatches(method, "@@:"))
         return;
     GSSource = [GSAccountSource new];
     GSViewingAccountOriginal = (void *)method_setImplementation(method, (IMP)GSViewingAccount);
@@ -93,23 +99,50 @@ char *GSNativeBearer(const char *identifier) {
                 id manager = GSSource.manager;
                 id account = GSPhotosGetObject(manager, @"viewingAccount");
                 id accountID = GSPhotosGetObject(account, @"accountID");
-                id service = GSPhotosGetObject(manager, @"photosSSOService");
-                NSString *factory = @"fetcherAuthorizerForAccountID:scopes:";
-                id subject = accountID;
-                if (!GSPhotosObjectHasMethod(service, factory, "@32@0:8@16@24")) {
-                    service = GSPhotosGetObject(manager, @"ssoService");
-                    factory = @"authorizationForIdentity:scopes:";
-                    subject = GSIdentity(account);
+                id identity = GSIdentity(account);
+                id photosSSO = GSPhotosGetObject(manager, @"photosSSOService");
+                id baseSSO = GSPhotosGetObject(manager, @"ssoService")
+                                 ?: GSPhotosGetObject(photosSSO, @"ssoService");
+                id service = nil, subject = nil;
+                NSString *factory = nil;
+                NSArray<NSArray *> *candidates = @[
+                    @[
+                        photosSSO ?: NSNull.null,
+                        @"fetcherAuthorizerForAccountID:scopes:", accountID ?: NSNull.null
+                    ],
+                    @[
+                        photosSSO ?: NSNull.null,
+                        @"authorizationForIdentity:scopes:", identity ?: NSNull.null
+                    ],
+                    @[
+                        baseSSO ?: NSNull.null,
+                        @"authorizationForIdentity:scopes:", identity ?: NSNull.null
+                    ],
+                    @[
+                        baseSSO ?: NSNull.null,
+                        @"fetcherAuthorizerForAccountID:scopes:", accountID ?: NSNull.null
+                    ]
+                ];
+                for (NSArray *candidate in candidates) {
+                    id svc = candidate[0] == NSNull.null ? nil : candidate[0];
+                    NSString *sel = candidate[1];
+                    id subj = candidate[2] == NSNull.null ? nil : candidate[2];
+                    if (svc && subj && GSPhotosObjectHasMethod(svc, sel, "@@:@@")) {
+                        service = svc;
+                        factory = sel;
+                        subject = subj;
+                        break;
+                    }
                 }
-                if (!subject || !GSPhotosObjectHasMethod(service, factory, "@32@0:8@16@24")) {
+                if (!service || !factory || !subject) {
                     finish(nil);
                     return;
                 }
                 id authorizer = ((id(*)(id, SEL, id, id))objc_msgSend)(
                     service, NSSelectorFromString(factory), subject,
                     @[ @"https://www.googleapis.com/auth/photos.native" ]);
-                if (!GSPhotosObjectHasMethod(
-                        authorizer, @"authorizeRequest:completionHandler:", "v32@0:8@16@?24")) {
+                if (!GSPhotosObjectHasMethod(authorizer,
+                                             @"authorizeRequest:completionHandler:", "v@:@@?")) {
                     finish(nil);
                     return;
                 }

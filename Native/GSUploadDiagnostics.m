@@ -57,7 +57,6 @@ NSDictionary *GSUploadDiagnosticsSnapshot(void) {
             @"appVersion" :
                     [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]
                 ?: @"unknown",
-            @"auditedHostVersion" : @(GSPhotosHostAudited()),
             @"bindings" : [GSBindings copy],
             @"events" : [GSEvents copy],
             @"observedCount" : @(GSSequence),
@@ -71,11 +70,11 @@ static void GSReplace(Class cls, SEL selector, Method method, IMP replacement) {
         method_setImplementation(class_getInstanceMethod(cls, selector), replacement);
 }
 static void GSBind(NSString *name, NSString *selectorName, const char *encoding, int kind) {
-    Class cls = NSClassFromString(name);
+    Class cls = GSPhotosResolveClass(name, name);
     SEL selector = NSSelectorFromString(selectorName);
     Method method = class_getInstanceMethod(cls, selector);
     NSString *label = [NSString stringWithFormat:@"%@.%@", name, selectorName];
-    BOOL matched = method && strcmp(method_getTypeEncoding(method), encoding) == 0;
+    BOOL matched = GSPhotosMethodMatches(method, encoding);
     [GSBindings addObject:@{@"binding" : label, @"matched" : @(matched)}];
     if (!matched)
         return;
@@ -118,16 +117,12 @@ static void GSBind(NSString *name, NSString *selectorName, const char *encoding,
     }
 }
 static void GSBindScotty(void) {
-    NSString *name = @"_TtC84googlemac_iPhone_Shared_Photos_Upload_Request_Scotty_"
-                     @"ScottyUploadServiceImpl_ImplLib23ScottyUploadServiceImpl";
+    Class cls = GSPhotosResolveClass(@"ScottyUploadServiceImpl", @"ScottyUploadServiceImpl");
     NSString *selectorName = @"uploadWithAsset:shouldAllowCellular:useBackgroundSession:start:"
                              @"progress:onDataReleased:completionHandler:";
-    const char *encoding = "v64@0:8@\"GMUUploadAsset\"16B24B28@?<v@?B>32@?<v@?d>40@?<v@?>48@?<v@?@"
-                           "\"NSData\"@\"NSError\">56";
-    Class cls = NSClassFromString(name);
     SEL selector = NSSelectorFromString(selectorName);
     Method method = class_getInstanceMethod(cls, selector);
-    BOOL matched = method && strcmp(method_getTypeEncoding(method), encoding) == 0;
+    BOOL matched = GSPhotosMethodMatches(method, "v@:@BB@?@?@?@?");
     [GSBindings addObject:@{@"binding" : @"Scotty.upload", @"matched" : @(matched)}];
     if (!matched)
         return;
@@ -149,14 +144,11 @@ static void GSBindScotty(void) {
     GSReplace(cls, selector, method, replacement);
 }
 static void GSBindStatelessScotty(void) {
-    Class cls = NSClassFromString(@"_TtC84googlemac_iPhone_Shared_Photos_Upload_Request_Scotty_"
-                                  @"ScottyUploadServiceImpl_ImplLib23ScottyUploadServiceImpl");
+    Class cls = GSPhotosResolveClass(@"ScottyUploadServiceImpl", @"ScottyUploadServiceImpl");
     SEL selector = NSSelectorFromString(
         @"statelessUploadWithAsset:shouldAllowCellular:progress:completionHandler:");
     Method method = class_getInstanceMethod(cls, selector);
-    const char *encoding =
-        "v44@0:8@\"GMUUploadAsset\"16B24@?<v@?d>28@?<v@?@\"NSData\"@\"NSError\">36";
-    BOOL matched = method && strcmp(method_getTypeEncoding(method), encoding) == 0;
+    BOOL matched = GSPhotosMethodMatches(method, "v@:@B@?@?");
     [GSBindings addObject:@{@"binding" : @"Scotty.statelessUpload", @"matched" : @(matched)}];
     if (!matched)
         return;
@@ -191,19 +183,18 @@ void GSInstallUploadDiagnostics(void) {
              @"GMUUploadRequest", @"GMUAssetUploadRequest", @"GMULivePhotoSingleUploadRequest",
              @"PHSLockedPhotoMediaUploadRequest", @"PHSLockedPhotoLivePhotoSingleUploadRequest"
          ])
-        GSBind(name, @"start", "v16@0:8", 0);
-    GSBind(@"GMUUploadRequest", @"startFetcher", "v16@0:8", 0);
+        GSBind(name, @"start", "v@:", 0);
+    GSBind(@"GMUUploadRequest", @"startFetcher", "v@:", 0);
     for (NSString *name in @[ @"GMUUploadRequest", @"GMUAssetUploadRequest" ]) {
-        Class cls = NSClassFromString(name);
+        Class cls = GSPhotosResolveClass(name, name);
         NSString *completion = GSPhotosAssetCompletion(cls);
         if (completion)
             GSBind(name, completion, GSPhotosAssetCompletionABI(cls),
                    GSPhotosCompletionForClass(cls) == GSPhotosCompletionCode ? 4 : 1);
     }
-    GSBind(@"GMULivePhotoSingleUploadRequest",
-           @"didCompleteWithError:resultantMediaItem:", "v32@0:8@16@24", 2);
-    GSBind(@"GMUUploadMediaRequest", @"uploadFetcherDidCompleteWithData:error:", "v32@0:8@16@24",
-           3);
+    GSBind(@"GMULivePhotoSingleUploadRequest", @"didCompleteWithError:resultantMediaItem:", "v@:@@",
+           2);
+    GSBind(@"GMUUploadMediaRequest", @"uploadFetcherDidCompleteWithData:error:", "v@:@@", 3);
     GSBindScotty();
     GSBindStatelessScotty();
     GSInstalled = YES;

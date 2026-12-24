@@ -75,8 +75,7 @@ static void GSStorageObserve(id object, NSMutableOrderedSet *classes) {
     }
 }
 static BOOL GSStorageMethod(Class cls, NSString *name, const char *encoding) {
-    Method method = class_getInstanceMethod(cls, NSSelectorFromString(name));
-    return method && !strcmp(method_getTypeEncoding(method), encoding);
+    return GSPhotosHasMethod(cls, name, encoding);
 }
 static BOOL GSStorageItem(id item) {
     return [item isKindOfClass:NSClassFromString(@"OGLAccountSelectorStorageCardItem")] &&

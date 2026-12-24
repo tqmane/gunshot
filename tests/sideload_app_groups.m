@@ -5,10 +5,11 @@
 #include <stdlib.h>
 #import "../Jailed/SideloadAppGroups.m"
 
-static NSString *Host = @"GooglePhotos", *Version = @"8.4.0";
+static NSString *Host = @"GooglePhotos", *Version = @"9.50.0";
 static NSMutableDictionary<NSString *, NSURL *> *EntitledGroups;
 static NSUInteger NativeContainerLookups;
 static NSUInteger DeallocatedUploaders;
+static NSUInteger UploadInvocations;
 
 static id MainBundle(id object, SEL selector) {
     return object;
@@ -65,6 +66,32 @@ static long BadUploaderABI(id object, SEL selector, id a, id b, id c) {
 }
 @end
 
+@interface GSARIFutureUploaderFixture : NSObject {
+  @public
+    id _fileUtility;
+}
+- (instancetype)initWithFutureConfig:(id)config fileUtility:(id)fileUtility;
+- (void)uploadNext;
+- (void)uploadWithMinimumIntervalSeconds:(NSInteger)seconds;
+@end
+@implementation GSARIFutureUploaderFixture
+- (instancetype)initWithFutureConfig:(id)config fileUtility:(id)fileUtility {
+    (void)config;
+    if ((self = [super init]))
+        _fileUtility = fileUtility;
+    return self;
+}
+- (void)uploadNext {
+    assert(_fileUtility != nil && "uploadNext reached with nil _fileUtility -> fd 0 EXC_GUARD");
+    UploadInvocations++;
+}
+- (void)uploadWithMinimumIntervalSeconds:(NSInteger)seconds {
+    (void)seconds;
+    assert(_fileUtility != nil && "uploadWithMinimumIntervalSeconds reached with nil _fileUtility");
+    UploadInvocations++;
+}
+@end
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         NSString *mode = argc > 1 ? @(argv[1]) : @"modern";
@@ -108,7 +135,12 @@ int main(int argc, char **argv) {
             method_setImplementation(containerMethod, (IMP)FixtureContainerURL);
 
         Class uploaderClass = Nil;
-        if (![mode isEqual:@"missing-ari"]) {
+        if ([mode isEqual:@"ari-init-renamed"]) {
+            uploaderClass = objc_allocateClassPair(
+                GSARIFutureUploaderFixture.class, "_TtC24Photos_ARI_MovedModuleV311ARIUploader", 0);
+            assert(uploaderClass);
+            objc_registerClassPair(uploaderClass);
+        } else if (![mode isEqual:@"missing-ari"]) {
             uploaderClass = objc_allocateClassPair(GSARIUploaderFixture.class, "ARIUploader", 0);
             assert(uploaderClass);
             if ([mode isEqual:@"ari-abi"])
@@ -133,13 +165,11 @@ int main(int argc, char **argv) {
 
         if (containerOK) {
             NSFileManager *fm = NSFileManager.defaultManager;
-            // Entitled group containers pass straight through without fallback creation.
             NSURL *native =
                 [fm containerURLForSecurityApplicationGroupIdentifier:@"group.com.google.entitled"];
             assert([native.path isEqual:entitled.path]);
             assert(![GSSideloadAppGroupsSnapshot()[@"fallbackUsed"] boolValue]);
 
-            // Missing sideloaded Google App Group is virtualized once and cached in memory.
             NSUInteger lookupsBefore = NativeContainerLookups;
             NSURL *first =
                 [fm containerURLForSecurityApplicationGroupIdentifier:@"group.com.google.common"];
@@ -150,7 +180,7 @@ int main(int argc, char **argv) {
             NSURL *second =
                 [fm containerURLForSecurityApplicationGroupIdentifier:@"group.com.google.common"];
             assert([second.path isEqual:first.path]);
-            assert(NativeContainerLookups == lookupsBefore + 1); // Served from in-memory cache.
+            assert(NativeContainerLookups == lookupsBefore + 1);
 
             NSNumber *excluded = nil;
             assert([GSAppGroupsOverrideRoot getResourceValue:&excluded
@@ -161,7 +191,6 @@ int main(int argc, char **argv) {
             NSDictionary *attrs = [fm attributesOfItemAtPath:first.path error:nil];
             assert(([attrs[NSFilePosixPermissions] unsignedShortValue] & 0777) == 0700);
 
-            // Invalid or traversal group identifiers never create directories outside the root.
             for (NSString *bad in @[ @"", @".", @"..", @"../escape", @"group/../../escape" ]) {
                 NSURL *rejected = [fm containerURLForSecurityApplicationGroupIdentifier:bad];
                 assert(rejected == nil);
@@ -171,8 +200,23 @@ int main(int argc, char **argv) {
                    1);
         }
 
-        if (ariOK) {
-            // Nil fileUtility must short-circuit before ARIUploader wraps fd 0, and release self cleanly under ARC.
+        if ([mode isEqual:@"ari-init-renamed"]) {
+            GSARIFutureUploaderFixture *broken =
+                [(GSARIFutureUploaderFixture *)[uploaderClass alloc] initWithFutureConfig:@"cfg"
+                                                                              fileUtility:nil];
+            [broken uploadNext];
+            [broken uploadWithMinimumIntervalSeconds:30];
+            assert(UploadInvocations == 0);
+            assert([GSSideloadAppGroupsSnapshot()[@"ariGuardTriggered"] boolValue]);
+
+            GSARIFutureUploaderFixture *working =
+                [(GSARIFutureUploaderFixture *)[uploaderClass alloc]
+                    initWithFutureConfig:@"cfg"
+                             fileUtility:[GSARIFileUtilityFixture new]];
+            [working uploadNext];
+            [working uploadWithMinimumIntervalSeconds:30];
+            assert(UploadInvocations == 2);
+        } else if (ariOK) {
             __weak id weakBlocked = nil;
             @autoreleasepool {
                 id instance = [(GSARIUploaderFixture *)[uploaderClass alloc] initWithService:@"svc"
@@ -184,7 +228,6 @@ int main(int argc, char **argv) {
             assert(weakBlocked == nil && DeallocatedUploaders == 1);
             assert([GSSideloadAppGroupsSnapshot()[@"ariGuardTriggered"] boolValue]);
 
-            // Valid fileUtility forwards with exact ARC +1 init ownership across autoreleasepool drain.
             __weak GSARIUploaderFixture *weakValid = nil;
             @autoreleasepool {
                 GSARIUploaderFixture *valid = nil;
@@ -202,8 +245,8 @@ int main(int argc, char **argv) {
         }
 
         [NSFileManager.defaultManager removeItemAtURL:sandbox error:nil];
-        NSLog(@"PASS sideload App Group virtualization, backup exclusion, cache & ARIUploader fd-0 "
-              @"guard (%@)",
+        NSLog(@"PASS sideload App Group virtualization, backup exclusion, cache & multi-layer "
+              @"ARIUploader fd-0 guard (%@)",
               mode);
     }
 }

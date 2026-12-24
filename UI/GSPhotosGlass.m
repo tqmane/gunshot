@@ -122,15 +122,16 @@ BOOL GSPhotosGlassEnabled(void) {
     return [NSUserDefaults.standardUserDefaults boolForKey:GSPhotosGlassPreference];
 }
 
-static BOOL GSPhotosGlassHostVersionSupported(void) {
+static NSString *GSUnavailableReason(void);
+
+static BOOL GSPhotosGlassRuntimeSupportedAtBoot(void) {
     if (!GSPhotosHostSupported())
         return NO;
-    id version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-    if (![version isKindOfClass:NSString.class] ||
-        [version rangeOfString:@"^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$" options:NSRegularExpressionSearch]
-                .location == NSNotFound)
-        return NO;
-    return [version compare:@"7.92" options:NSNumericSearch] != NSOrderedAscending;
+    // If host classes are already loaded, verify the exact runtime ABI contract;
+    // otherwise allow boot flag setup and re-verify on the main queue once loaded.
+    if (NSClassFromString(@"PHSTabBarController"))
+        return GSUnavailableReason() == nil;
+    return YES;
 }
 
 static void GSWriteDesignCompatibilityOverride(BOOL enabled) {
@@ -138,7 +139,7 @@ static void GSWriteDesignCompatibilityOverride(BOOL enabled) {
         return;
     if (@available(iOS 26.0, *)) {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        if (enabled && GSPhotosGlassHostVersionSupported())
+        if (enabled && GSPhotosGlassRuntimeSupportedAtBoot())
             [defaults setBool:YES forKey:GSDesignCompatibilityOverride];
         else
             [defaults removeObjectForKey:GSDesignCompatibilityOverride];
@@ -154,14 +155,6 @@ static NSString *GSUnavailableReason(void) {
     if (@available(iOS 26.0, *)) {
         if (!GSPhotosHostSupported())
             return @"unsupported_host";
-        id version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        if (![version isKindOfClass:NSString.class] ||
-            [version rangeOfString:@"^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$"
-                           options:NSRegularExpressionSearch]
-                    .location == NSNotFound)
-            return @"unknown_version";
-        if (!GSPhotosGlassHostVersionSupported())
-            return @"requires_photos_7_92";
         for (NSArray *entry in @[
                  @[ @"PHSTabBarController", @"viewDidLayoutSubviews", @"v16@0:8" ],
                  @[ @"PHSTabBarController", @"floatingBottomTabBar", @"@16@0:8" ],
@@ -678,6 +671,10 @@ static IMP GSHook(Class cls, NSString *name, IMP replacement) {
 void GSInstallPhotosGlass(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (GSDesignOverrideApplied && !GSPhotosGlassAvailable()) {
+                GSWriteDesignCompatibilityOverride(NO);
+                GSDesignOverrideApplied = NO;
+            }
             GSInstallPhotosGlass();
         });
         return;
@@ -773,7 +770,7 @@ __attribute__((constructor)) static void GSLoadPhotosGlass(void) {
         GSDesignOverrideApplied = GSBootGlassEnabled;
         if (!GSPhotosHostSupported())
             return;
-        GSBootGlassEnabled = GSPhotosGlassEnabled() && GSPhotosGlassHostVersionSupported();
+        GSBootGlassEnabled = GSPhotosGlassEnabled() && GSPhotosGlassRuntimeSupportedAtBoot();
         GSWriteDesignCompatibilityOverride(GSBootGlassEnabled);
         GSDesignOverrideApplied = GSBootGlassEnabled;
         [NSNotificationCenter.defaultCenter
