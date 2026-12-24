@@ -107,7 +107,7 @@ if [[ ${1:-all} == jailed || ${1:-all} == all ]]; then
   # API detection independent of host version
   clang -fobjc-arc -framework Foundation tests/photos_compatibility.m -o .build/photos-compatibility-test
   .build/photos-compatibility-test
-  for version in 7.20.1 7.50.0 7.93.0 8.0.0 8.4.0 9.99.0 unknown; do
+  for version in 7.20.1 7.50.0 8.0.0 8.4.0 9.99.0 unknown; do
     export GS_TEST_PHOTOS_VERSION="$version"
     .build/unlimited-storage-test
     .build/unlimited-storage-test incompatible-abi

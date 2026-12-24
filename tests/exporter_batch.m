@@ -89,10 +89,10 @@ static void (^PendingLateCompletion)(void);
     }
     if (resource.slowWithProgress) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
-            for (int step = 1; step <= 3; step++) {
-                [NSThread sleepForTimeInterval:0.04];
+            for (int step = 1; step <= 6; step++) {
+                [NSThread sleepForTimeInterval:0.08];
                 if (options.progressHandler)
-                    options.progressHandler((double)step / 3.0);
+                    options.progressHandler((double)step / 6.0);
             }
             Written++;
             NSError *slowError = nil;
@@ -337,7 +337,9 @@ int main(void) {
                 fileExistsAtPath:[hungDir URLByAppendingPathComponent:@"hung.HEIC"].path]);
             [NSFileManager.defaultManager removeItemAtURL:hungDir error:nil];
 
-            // Active progress callbacks extend the inactivity window so large iCloud downloads succeed.
+            // Active progress callbacks extend the inactivity window (6 * 0.08s = 0.48s > 0.30s)
+            // with ample CI VM scheduling margin per tick.
+            GSSetExportInactivityTimeout(0.30);
             PHAssetResource *slow =
                 Resource(PHAssetResourceTypePhoto, @"slow.HEIC", @"public.heic");
             slow.slowWithProgress = YES;
