@@ -12,14 +12,12 @@
 
 // Independent Objective-C hooks; the deb also ships Substrate for injector compatibility.
 static void *(*GSOriginalActivityInit)(void *, SEL, NSArray *, NSArray *);
-static id GSActivityInit(NS_CONSUMED id object, SEL selector, NSArray *items,
-                         NSArray *activities) NS_RETURNS_RETAINED {
+static void *GSActivityInit(void *object, SEL selector, NSArray *items, NSArray *activities) {
     NSMutableArray *all = activities ? [activities mutableCopy] : [NSMutableArray array];
     GSUploadActivity *upload = [GSUploadActivity new];
     if ([upload canPerformWithActivityItems:items])
         [all addObject:upload];
-    void *raw = (__bridge_retained void *)object;
-    return (__bridge_transfer id)GSOriginalActivityInit(raw, selector, items, all);
+    return GSOriginalActivityInit(object, selector, items, all);
 }
 __attribute__((constructor)) static void GSLoadJailed(void) {
     @autoreleasepool {

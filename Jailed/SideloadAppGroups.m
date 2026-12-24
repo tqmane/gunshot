@@ -86,15 +86,14 @@ static NSURL *GSAppGroupContainerURL(id manager, SEL selector, NSString *groupId
     return result;
 }
 
-static id GSARIUploaderInit(NS_CONSUMED id object, SEL selector, id service, id fileUtility,
-                            id queue) NS_RETURNS_RETAINED {
+static void *GSARIUploaderInit(void *object, SEL selector, id service, id fileUtility, id queue) {
     if (!fileUtility) {
         atomic_store(&GSARIGuardTriggered, YES);
-        return nil;
+        id consumed = (__bridge_transfer id)object;
+        (void)consumed;
+        return NULL;
     }
-    void *raw = (__bridge_retained void *)object;
-    return (__bridge_transfer id)GSOriginalARIUploaderInit(raw, selector, service, fileUtility,
-                                                           queue);
+    return GSOriginalARIUploaderInit(object, selector, service, fileUtility, queue);
 }
 
 void GSInstallSideloadAppGroups(void) {
