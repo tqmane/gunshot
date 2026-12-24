@@ -98,9 +98,13 @@ int main(int argc, char **argv) {
         SEL containerSel = @selector(containerURLForSecurityApplicationGroupIdentifier:);
         Method containerMethod = class_getInstanceMethod(NSFileManager.class, containerSel);
         assert(containerMethod);
-        if ([mode isEqual:@"container-abi"])
-            class_replaceMethod(NSFileManager.class, containerSel, (IMP)BadABI, "q24@0:8@16");
-        else
+        if ([mode isEqual:@"container-abi"]) {
+            Class badManager = objc_allocateClassPair(NSObject.class, "GSBadFileManagerABI", 0);
+            assert(badManager);
+            class_addMethod(badManager, containerSel, (IMP)BadABI, "q24@0:8@16");
+            objc_registerClassPair(badManager);
+            GSAppGroupsOverrideManagerClass = badManager;
+        } else
             method_setImplementation(containerMethod, (IMP)FixtureContainerURL);
 
         Class uploaderClass = Nil;

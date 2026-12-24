@@ -16,6 +16,7 @@ static void *(*GSOriginalARIUploaderInit)(void *, SEL, id, id, id);
 static NSLock *GSAppGroupLock;
 static NSMutableDictionary<NSString *, NSURL *> *GSAppGroupCache;
 static NSURL *GSAppGroupsOverrideRoot;
+static Class GSAppGroupsOverrideManagerClass;
 static atomic_bool GSAppGroupFallbackUsed, GSARIGuardTriggered;
 
 static BOOL GSValidAppGroupIdentifier(id value) {
@@ -101,17 +102,16 @@ void GSInstallSideloadAppGroups(void) {
     if ((liveContainer && *liveContainer) || !GSPhotosHostSupported())
         return;
     @synchronized(NSFileManager.class) {
+        Class managerClass = GSAppGroupsOverrideManagerClass ?: NSFileManager.class;
         SEL selector = @selector(containerURLForSecurityApplicationGroupIdentifier:);
         if (!GSOriginalAppGroupContainer &&
-            GSPhotosHasMethod(
-                NSFileManager.class,
-                @"containerURLForSecurityApplicationGroupIdentifier:", "@24@0:8@16")) {
+            GSPhotosHasMethod(managerClass, @"containerURLForSecurityApplicationGroupIdentifier:",
+                              "@24@0:8@16")) {
             GSAppGroupLock = [NSLock new];
             GSAppGroupCache = [NSMutableDictionary dictionary];
-            Method method = class_getInstanceMethod(NSFileManager.class, selector);
+            Method method = class_getInstanceMethod(managerClass, selector);
             GSOriginalAppGroupContainer = (void *)method_getImplementation(method);
-            class_replaceMethod(NSFileManager.class, selector, (IMP)GSAppGroupContainerURL,
-                                "@24@0:8@16");
+            class_replaceMethod(managerClass, selector, (IMP)GSAppGroupContainerURL, "@24@0:8@16");
         }
         Class uploader = NSClassFromString(@"ARIUploader");
         if (!GSOriginalARIUploaderInit &&

@@ -50,8 +50,8 @@ static __weak id GSActiveExtendedPhoto;
 // the controller.
 static _Thread_local void *GSScopeController;
 static _Thread_local BOOL GSCorrectingInit;
-static void *(*GSOriginalRowInitSubtitle)(void *, SEL, id, id),
-    (*GSOriginalRowInitSubtitleIcon)(void *, SEL, id, id, id);
+static void *(*GSOriginalRowInitSubtitle)(void *, SEL, id, id);
+static void *(*GSOriginalRowInitSubtitleIcon)(void *, SEL, id, id, id);
 static const NSUInteger GSRowTextLimit = 128;
 static NSMutableOrderedSet *GSObservedRowClasses;
 static NSMutableOrderedSet *GSPanelTexts, *GSRowTexts, *GSPanelViewClasses;
