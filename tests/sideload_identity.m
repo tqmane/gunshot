@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
         if (![mode isEqual:@"legacy"]) {
             const char *serviceName =
                 [mode isEqual:@"rotated-client"]
-                    ? "_TtC30Photos_Identity_MovedModuleV922SSOBundleIdServiceImpl"
+                    ? "_TtC29Photos_Identity_MovedModuleV922SSOBundleIdServiceImpl"
                     : "SSOBundleIdServiceImpl";
             service = objc_allocateClassPair(GSBundleServiceFixture.class, serviceName, 0);
             assert(service);
