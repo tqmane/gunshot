@@ -32,8 +32,26 @@ func (e *Engine) HandleJSON(b []byte, role string) []byte {
 	if json.Unmarshal(b, &r) != nil || !roleAllowed(role, r.Op) {
 		return response(nil, errors.New("unauthorized or invalid request"))
 	}
+	// Never hold e.mu across network validation or host SSO callbacks (GSNativeBearer
+	// dispatches onto the iOS main queue; holding e.mu here can deadlock UI queries).
+	if r.Op == "account_native" || r.Op == "account_add" {
+		e.mu.Lock()
+		stopped, fault := e.stopped, e.fault
+		e.mu.Unlock()
+		if stopped {
+			return response(nil, errors.New("service stopped"))
+		}
+		if fault {
+			return response(nil, errors.New("storage error; restart after checking free space"))
+		}
+		data, err := e.connectAccount(r)
+		return response(data, err)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.stopped {
+		return response(nil, errors.New("service stopped"))
+	}
 	if e.fault {
 		return response(nil, errors.New("storage error; restart after checking free space"))
 	}
@@ -67,7 +85,9 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		e.charging = r.Charging
 		if !e.online || (e.state.Options.WiFiOnly && !e.wifi) || (e.state.Options.ChargingOnly && !e.charging) {
 			for _, c := range e.active {
-				c()
+				if c != nil {
+					c()
+				}
 			}
 		}
 		return nil, nil
@@ -79,7 +99,9 @@ func (e *Engine) handle(r Request, role string) (any, error) {
 		e.state.Options = *r.Options
 		if r.Options.Paused || (r.Options.WiFiOnly && !e.wifi) || (r.Options.ChargingOnly && !e.charging) {
 			for _, c := range e.active {
-				c()
+				if c != nil {
+					c()
+				}
 			}
 		}
 		if !changed {

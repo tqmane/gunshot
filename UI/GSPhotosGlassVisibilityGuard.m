@@ -1,3 +1,4 @@
+#import "../Shared/GSPhotosCompatibility.h"
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -7,6 +8,14 @@ static IMP GSOriginalSetTabBarIsHidden;
 static IMP GSOriginalOverlaySetContentSuppressed;
 static IMP GSOriginalOverlayRootSetHidden;
 static Class GSHookedOverlayRootClass;
+static Class GSTabBarControllerClass;
+
+static Class GSPhotosTabControllerClass(void) {
+    if (!GSTabBarControllerClass)
+        GSTabBarControllerClass =
+            GSPhotosResolveClass(@"PHSTabBarController", @"PHSTabBarController");
+    return GSTabBarControllerClass;
+}
 static BOOL GSVisibilityGuardInstalled;
 static char GSExplicitHiddenStateKey;
 static char GSVisibilityStateArmedKey;
@@ -21,7 +30,7 @@ static BOOL GSIsPhotosGlassOverlayWindow(UIWindow *window) {
 static UIViewController *GSFindPhotosTabController(UIViewController *controller) {
     if (!controller)
         return nil;
-    Class cls = NSClassFromString(@"PHSTabBarController");
+    Class cls = GSPhotosTabControllerClass();
     if (cls && [controller isKindOfClass:cls])
         return controller;
     for (UIViewController *child in controller.childViewControllers) {
@@ -362,25 +371,29 @@ static IMP GSHookOwnOrInheritedMethod(Class cls, SEL selector, IMP replacement) 
 }
 
 static void GSInstallVisibilityGuard(void) {
+    if (@available(iOS 26.0, *)) {
+    } else {
+        return;
+    }
     if (GSVisibilityGuardInstalled)
         return;
-    Class cls = NSClassFromString(@"PHSTabBarController");
+    Class cls = GSPhotosTabControllerClass();
     if (!cls)
         return;
     SEL animatedSelector = NSSelectorFromString(@"setTabBarHidden:animated:");
     Method animatedMethod = class_getInstanceMethod(cls, animatedSelector);
-    if (animatedMethod && method_getNumberOfArguments(animatedMethod) == 4)
+    if (GSPhotosMethodMatches(animatedMethod, "v@:BB"))
         GSOriginalSetTabBarHiddenAnimated =
             GSHookOwnOrInheritedMethod(cls, animatedSelector, (IMP)GSSetTabBarHiddenAnimated);
     SEL propertySelector = NSSelectorFromString(@"setTabBarIsHidden:");
     Method propertyMethod = class_getInstanceMethod(cls, propertySelector);
-    if (propertyMethod && method_getNumberOfArguments(propertyMethod) == 3)
+    if (GSPhotosMethodMatches(propertyMethod, "v@:B"))
         GSOriginalSetTabBarIsHidden =
             GSHookOwnOrInheritedMethod(cls, propertySelector, (IMP)GSSetTabBarIsHidden);
     Class overlayClass = NSClassFromString(@"GSPhotosGlassOverlayWindow");
     SEL suppressedSelector = NSSelectorFromString(@"setContentSuppressed:");
     Method suppressedMethod = class_getInstanceMethod(overlayClass, suppressedSelector);
-    if (suppressedMethod && method_getNumberOfArguments(suppressedMethod) == 3)
+    if (GSPhotosMethodMatches(suppressedMethod, "v@:B"))
         GSOriginalOverlaySetContentSuppressed = GSHookOwnOrInheritedMethod(
             overlayClass, suppressedSelector, (IMP)GSOverlaySetContentSuppressed);
     GSVisibilityGuardInstalled = YES;
@@ -389,6 +402,10 @@ static void GSInstallVisibilityGuard(void) {
 
 __attribute__((constructor)) static void GSLoadPhotosGlassVisibilityGuard(void) {
     @autoreleasepool {
+        if (@available(iOS 26.0, *)) {
+        } else {
+            return;
+        }
         if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.google.Photos"] &&
             ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleExecutable"]
                 isEqual:@"GooglePhotos"])

@@ -3,6 +3,7 @@
 #import <Network/Network.h>
 #include <dlfcn.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #import "../Shared/IPCProtocol.h"
@@ -73,7 +74,8 @@ static void GSConditions(void) {
                                                   error:nil];
     NSString *json = [[NSString alloc] initWithData:b encoding:NSUTF8StringEncoding];
     char *out = GunshotRequest((char *)json.UTF8String, (char *)"daemon");
-    GunshotFree(out);
+    if (out)
+        GunshotFree(out);
 }
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -82,6 +84,10 @@ int main(int argc, char **argv) {
             return GunshotPing() == 1 ? 0 : 1;
         if (getuid() != 501 || GunshotInitialize((char *)GS_STATE_PATH) != 0)
             return 1;
+        [[NSURL fileURLWithPath:@GS_STATE_PATH
+                    isDirectory:YES] setResourceValue:@YES
+                                               forKey:NSURLIsExcludedFromBackupKey
+                                                error:nil];
         mach_port_t port = MACH_PORT_NULL;
         if (bootstrap_check_in(bootstrap_port, GS_SERVICE, &port) != KERN_SUCCESS)
             return 2;
@@ -111,6 +117,10 @@ int main(int argc, char **argv) {
             while (true) {
                 @autoreleasepool {
                     GSMessage *m = (GSMessage *)calloc(1, capacity);
+                    if (!m) {
+                        usleep(10000);
+                        continue;
+                    }
                     mach_msg_option_t opts = MACH_RCV_MSG |
                                              MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
                                              MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
@@ -135,23 +145,35 @@ int main(int argc, char **argv) {
                     if (trailer->msgh_trailer_type == MACH_MSG_TRAILER_FORMAT_0 &&
                         trailer->msgh_trailer_size >= sizeof(*trailer))
                         role = GSRole(trailer->msgh_audit);
-                    char *request = (char *)calloc(1, m->length + 1);
-                    memcpy(request, m->json, m->length);
-                    // Serialized receive bounds memory and prevents untrusted floods from creating threads.
-                    char *response = role ? GunshotRequest(request, (char *)role)
-                                          : strdup("{\"ok\":false,\"error\":\"unauthorized\"}");
-                    free(request);
+                    char *ownedResponse = NULL;
+                    const char *payload = "{\"ok\":false,\"error\":\"unauthorized\"}";
+                    if (role) {
+                        char *request = (char *)calloc(1, m->length + 1);
+                        if (request) {
+                            memcpy(request, m->json, m->length);
+                            // Serialized receive bounds memory and prevents untrusted floods from creating threads.
+                            ownedResponse = GunshotRequest(request, (char *)role);
+                            free(request);
+                            payload = ownedResponse ? ownedResponse
+                                                    : "{\"ok\":false,\"error\":\"internal_error\"}";
+                        } else {
+                            payload = "{\"ok\":false,\"error\":\"internal_error\"}";
+                        }
+                    }
                     mach_port_t reply = m->header.msgh_remote_port;
                     memset(m, 0, sizeof(*m));
                     m->header.msgh_remote_port = reply;
                     m->header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);
                     m->header.msgh_id = GS_MESSAGE_ID;
-                    size_t n = strlen(response);
-                    if (n > GS_MAX_JSON)
-                        n = 0;
+                    size_t n = strlen(payload);
+                    if (n > GS_MAX_JSON) {
+                        payload = "{\"ok\":false,\"error\":\"response_too_large\"}";
+                        n = strlen(payload);
+                    }
                     m->length = (uint32_t)n;
-                    memcpy(m->json, response, n);
-                    GunshotFree(response);
+                    memcpy(m->json, payload, n);
+                    if (ownedResponse)
+                        GunshotFree(ownedResponse);
                     m->header.msgh_size =
                         (mach_msg_size_t)((offsetof(GSMessage, json) + n + 3) & ~3);
                     kr = mach_msg(&m->header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,

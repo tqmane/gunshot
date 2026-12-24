@@ -122,22 +122,19 @@ int main(void) {
     @autoreleasepool {
 
 #ifndef GS_TEST_LEGACY
-        Class scotty =
-            objc_allocateClassPair(NSObject.class,
-                                   "_TtC84googlemac_iPhone_Shared_Photos_Upload_Request_Scotty_"
-                                   "ScottyUploadServiceImpl_ImplLib23ScottyUploadServiceImpl",
-                                   0);
+        Class scotty = objc_allocateClassPair(
+            NSObject.class, "_TtC26Photos_Relocated_Diag_Mod223ScottyUploadServiceImpl", 0);
         SEL scottySelector =
             NSSelectorFromString(@"uploadWithAsset:shouldAllowCellular:useBackgroundSession:start:"
                                  @"progress:onDataReleased:completionHandler:");
         SEL statelessSelector = NSSelectorFromString(
             @"statelessUploadWithAsset:shouldAllowCellular:progress:completionHandler:");
         class_addMethod(scotty, scottySelector, (IMP)Scotty,
-                        "v64@0:8@\"GMUUploadAsset\"16B24B28@?<v@?B>32@?<v@?d>40@?<v@?>48@?<v@?@"
+                        "v64@0:8@\"GMUAssetPayload\"16B24B28@?<v@?B>32@?<v@?d>40@?<v@?>48@?<v@?@"
                         "\"NSData\"@\"NSError\">56");
         class_addMethod(
             scotty, statelessSelector, (IMP)Stateless,
-            "v44@0:8@\"GMUUploadAsset\"16B24@?<v@?d>28@?<v@?@\"NSData\"@\"NSError\">36");
+            "v44@0:8@\"GMUAssetPayload\"16B24@?<v@?d>28@?<v@?@\"NSData\"@\"NSError\">36");
         objc_registerClassPair(scotty);
 #endif
 
@@ -172,6 +169,7 @@ int main(void) {
         assert([[GMUAssetUploadRequest new] start]);
         NSDictionary *snapshot = GSUploadDiagnosticsSnapshot();
         assert([snapshot[@"appVersion"] isEqual:GSFixtureVersion]);
+        assert(snapshot[@"auditedHostVersion"] == nil);
         assert([snapshot[@"events"] count] == 6 && called == 8);
         NSData *json = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
         NSString *text = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];

@@ -21,11 +21,15 @@ func (t contextTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
 	// Keep the request/client deadline as well as the upload's cancellation.
 	ctx, cancel := context.WithCancel(r.Context())
 	stop := context.AfterFunc(t.ctx, cancel)
 	done := func() { stop(); cancel() }
-	response, err := t.base.RoundTrip(r.Clone(ctx))
+	response, err := base.RoundTrip(r.Clone(ctx))
 	if err != nil || response == nil || response.Body == nil {
 		done()
 	} else {
@@ -62,7 +66,11 @@ func GunshotUpload(ctx context.Context, paths []string, opts UploadOptions, repo
 	if err != nil {
 		return "", err
 	}
-	api.client.Transport = contextTransport{ctx, api.client.Transport}
+	base := api.client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	api.client.Transport = contextTransport{ctx, base}
 	return gunshotUploadWorkItem(ctx, api, items[0], opts, reporter)
 }
 

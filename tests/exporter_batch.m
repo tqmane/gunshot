@@ -31,8 +31,11 @@ static NSData *OriginalBytes(BOOL movie) {
     return nil;
 }
 @end
+static void (^PendingLateCompletion)(void);
 @interface PHAssetResource ()
 @property (nonatomic) BOOL unreadable;
+@property (nonatomic) BOOL hangWithoutProgress;
+@property (nonatomic) BOOL slowWithProgress;
 @end
 @implementation PHAssetResource
 + (NSArray *)assetResourcesForAsset:(PHAsset *)asset {
@@ -76,6 +79,28 @@ static NSData *OriginalBytes(BOOL movie) {
     assert(active == 1);
     [NSThread sleepForTimeInterval:0.001];
     atomic_fetch_sub(&ActiveExports, 1);
+    if (resource.hangWithoutProgress) {
+        PendingLateCompletion = ^{
+            NSError *lateError = nil;
+            [OriginalBytes(NO) writeToURL:url options:0 error:&lateError];
+            completion(lateError);
+        };
+        return;
+    }
+    if (resource.slowWithProgress) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            for (int step = 1; step <= 6; step++) {
+                [NSThread sleepForTimeInterval:0.08];
+                if (options.progressHandler)
+                    options.progressHandler((double)step / 6.0);
+            }
+            Written++;
+            NSError *slowError = nil;
+            [OriginalBytes(NO) writeToURL:url options:0 error:&slowError];
+            completion(slowError);
+        });
+        return;
+    }
     if (resource.unreadable) {
         completion([NSError errorWithDomain:@"private-resource-error" code:99 userInfo:nil]);
         return;
@@ -275,6 +300,51 @@ int main(void) {
                              @"com.apple.quicktime-movie")
                 ],
                 PHAssetMediaTypeVideo, NO, @[ @"edited.MOV" ]);
+            // Empty filename and duplicate filename collisions must set a non-nil NSError.
+            CheckRendition(@[ Resource(PHAssetResourceTypePhoto, @"", @"public.heic") ],
+                           PHAssetMediaTypeImage, NO, nil);
+            CheckRendition(
+                @[
+                    Resource(PHAssetResourceTypePhoto, @"same.JPG", @"public.jpeg"),
+                    Resource(PHAssetResourceTypeAlternatePhoto, @"same.JPG", @"com.adobe.raw-image")
+                ],
+                PHAssetMediaTypeImage, NO, nil);
+            // Stalled PhotoKit callback times out instead of deadlocking the serial export queue,
+            // and a late PhotoKit completion cleans up its partial file safely.
+            GSSetExportInactivityTimeout(0.08);
+            PHAssetResource *hung =
+                Resource(PHAssetResourceTypePhoto, @"hung.HEIC", @"public.heic");
+            hung.hangWithoutProgress = YES;
+            FixtureResources = @[ hung ];
+            PHAsset *hungAsset = [PHAsset new];
+            hungAsset.mediaType = PHAssetMediaTypeImage;
+            NSURL *hungDir =
+                [NSURL fileURLWithPath:[NSTemporaryDirectory()
+                                           stringByAppendingPathComponent:NSUUID.UUID.UUIDString]
+                           isDirectory:YES];
+            assert([NSFileManager.defaultManager createDirectoryAtURL:hungDir
+                                          withIntermediateDirectories:YES
+                                                           attributes:nil
+                                                                error:nil]);
+            NSError *timeoutError = nil;
+            NSArray *hungFiles = GSExportAsset(hungAsset, hungDir, &timeoutError);
+            assert(!hungFiles && [timeoutError.domain isEqual:@"Gunshot"] &&
+                   timeoutError.code == 3);
+            assert(PendingLateCompletion != nil);
+            PendingLateCompletion();
+            PendingLateCompletion = nil;
+            assert(![NSFileManager.defaultManager
+                fileExistsAtPath:[hungDir URLByAppendingPathComponent:@"hung.HEIC"].path]);
+            [NSFileManager.defaultManager removeItemAtURL:hungDir error:nil];
+
+            // Active progress callbacks extend the inactivity window (6 * 0.08s = 0.48s > 0.30s)
+            // with ample CI VM scheduling margin per tick.
+            GSSetExportInactivityTimeout(0.30);
+            PHAssetResource *slow =
+                Resource(PHAssetResourceTypePhoto, @"slow.HEIC", @"public.heic");
+            slow.slowWithProgress = YES;
+            CheckRendition(@[ slow ], PHAssetMediaTypeImage, NO, @[ @"slow.HEIC" ]);
+            GSSetExportInactivityTimeout(120.0);
         });
         assert(dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) ==
                0);

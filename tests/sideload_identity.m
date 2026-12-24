@@ -6,7 +6,8 @@
 #import "../Jailed/SideloadIdentity.m"
 
 static NSString *Host = @"GooglePhotos", *InstalledID = @"com.google.photos.resigned";
-static NSString *Version = @"7.92.0";
+static NSString *Version = @"9.99.0";
+static NSArray *URLTypes;
 static id MainBundle(id object, SEL selector) {
     return object;
 }
@@ -18,6 +19,8 @@ static id BundleInfo(id object, SEL selector, id key) {
         return Host;
     if ([key isEqual:@"CFBundleShortVersionString"])
         return Version;
+    if ([key isEqual:@"CFBundleURLTypes"])
+        return URLTypes;
     return nil;
 }
 @interface GSConfigurationFixture : NSObject
@@ -40,7 +43,6 @@ static id ReadBundle(id service) {
     return ((id(*)(id, SEL))objc_msgSend)(service, NSSelectorFromString(@"bundleId"));
 }
 static NSDictionary *AuthAdvice(GSConfigurationFixture *configuration) {
-    // Mirrors the two identity fields read by SSORPCService in both audited IPAs.
     return @{
         @"package_name" : configuration.applicationIdentifier ?: @"",
         @"client_id" : configuration.clientID ?: @"",
@@ -58,7 +60,7 @@ int main(int argc, char **argv) {
         if ([mode isEqual:@"legacy"])
             Version = @"7.20.2";
         if ([mode isEqual:@"future"])
-            Version = @"8.0.0";
+            Version = @"15.0.0";
         if ([mode isEqual:@"wrong-host"])
             Host = @"OtherApp";
         if ([mode isEqual:@"original-id"])
@@ -67,6 +69,13 @@ int main(int argc, char **argv) {
             InstalledID = nil;
         if ([mode isEqual:@"empty-id"])
             InstalledID = @"";
+        if ([mode isEqual:@"rotated-client"]) {
+            URLTypes = @[ @{
+                @"CFBundleURLName" : @"com.google.photos",
+                @"CFBundleURLSchemes" :
+                    @[ @"googlephotos", @"com.google.sso.999888777666-rotatedfutureclient" ]
+            } ];
+        }
         // Only the fixture's main bundle is changed; production must not hook NSBundle.
         Method mainMethod = class_getClassMethod(NSBundle.class, @selector(mainBundle));
         IMP fixtureMain = (IMP)MainBundle;
@@ -88,8 +97,11 @@ int main(int argc, char **argv) {
             objc_registerClassPair(configuration);
         }
         if (![mode isEqual:@"legacy"]) {
-            service =
-                objc_allocateClassPair(GSBundleServiceFixture.class, "SSOBundleIdServiceImpl", 0);
+            const char *serviceName =
+                [mode isEqual:@"rotated-client"]
+                    ? "_TtC29Photos_Identity_MovedModuleV922SSOBundleIdServiceImpl"
+                    : "SSOBundleIdServiceImpl";
+            service = objc_allocateClassPair(GSBundleServiceFixture.class, serviceName, 0);
             assert(service);
             if ([mode isEqual:@"service-abi"])
                 class_addMethod(service, NSSelectorFromString(@"bundleId"), (IMP)BadABI, "q16@0:8");
@@ -112,7 +124,9 @@ int main(int argc, char **argv) {
         if (configOK) {
             GSConfigurationFixture *settings = [configuration new];
             NSString *photosClient =
-                @"278930400967-s7eptfh2d81vvi86kptt63pfa0o5usjt.apps.googleusercontent.com";
+                [mode isEqual:@"rotated-client"]
+                    ? @"999888777666-rotatedfutureclient.apps.googleusercontent.com"
+                    : @"278930400967-s7eptfh2d81vvi86kptt63pfa0o5usjt.apps.googleusercontent.com";
             settings.applicationIdentifier = InstalledID;
             settings.clientID = @"another-client.apps.googleusercontent.com";
             assert([settings.applicationIdentifier isEqual:InstalledID]);
@@ -160,6 +174,6 @@ int main(int argc, char **argv) {
                                 configuration, @selector(applicationIdentifier))));
         for (id value in GSSideloadIdentitySnapshot().allValues)
             assert([value isKindOfClass:NSNumber.class]);
-        NSLog(@"PASS sideload SSO identity scope, AuthAdvice contract and ABI gates (%@)", mode);
+        NSLog(@"PASS sideload SSO identity scope, dynamic client discovery & ABI gates (%@)", mode);
     }
 }

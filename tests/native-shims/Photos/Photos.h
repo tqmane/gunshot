@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 @class PHFetchResult;
+typedef void (^PHAssetResourceProgressHandler)(double progress);
 typedef NS_ENUM(NSInteger, PHAssetMediaType) {
     PHAssetMediaTypeUnknown = 0,
     PHAssetMediaTypeImage = 1,
@@ -33,6 +34,7 @@ typedef NS_ENUM(NSInteger, PHAssetResourceType) {
 @end
 @interface PHAssetResourceRequestOptions : NSObject
 @property (nonatomic) BOOL networkAccessAllowed;
+@property (nonatomic, copy) PHAssetResourceProgressHandler progressHandler;
 @end
 @interface PHAssetResourceManager : NSObject
 + (instancetype)defaultManager;
