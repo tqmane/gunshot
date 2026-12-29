@@ -26,6 +26,36 @@ func (r *nativeRelay) clear() {
 	r.id, r.token, r.until = "", "", time.Time{}
 }
 
+func (r *nativeRelay) clearIf(id string) {
+	if id == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.id == id {
+		r.id, r.token, r.until = "", "", time.Time{}
+	}
+}
+
+func (r *nativeRelay) snapshot() (string, string, time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.id, r.token, r.until
+}
+
+func (r *nativeRelay) restoreIfCurrent(failedID, prevID, prevToken string, prevUntil time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.id != failedID {
+		return
+	}
+	if prevID != "" && prevID != failedID && prevToken != "" && r.now().Before(prevUntil) {
+		r.id, r.token, r.until = prevID, prevToken, prevUntil
+		return
+	}
+	r.id, r.token, r.until = "", "", time.Time{}
+}
+
 func (r *nativeRelay) put(id, token string) error {
 	if id == "" || len(id) > 256 || strings.ContainsAny(id, "\x00\r\n") || token == "" || len(token) > 32768 || strings.ContainsAny(token, "\x00 \r\n\t") {
 		return errRequest

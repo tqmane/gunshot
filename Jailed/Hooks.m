@@ -6,12 +6,13 @@
 #import "../Native/GSPhotosIntegration.h"
 #import "../Native/GSAccountConnection.h"
 #import "../Native/GSUploadMonitor.h"
+#import "SideloadAppGroups.h"
 #import "SideloadKeychain.h"
 #import "SideloadIdentity.h"
 
 // Independent Objective-C hooks; the deb also ships Substrate for injector compatibility.
-static id (*GSOriginalActivityInit)(id, SEL, NSArray *, NSArray *);
-static id GSActivityInit(id object, SEL selector, NSArray *items, NSArray *activities) {
+static void *(*GSOriginalActivityInit)(void *, SEL, NSArray *, NSArray *);
+static void *GSActivityInit(void *object, SEL selector, NSArray *items, NSArray *activities) {
     NSMutableArray *all = activities ? [activities mutableCopy] : [NSMutableArray array];
     GSUploadActivity *upload = [GSUploadActivity new];
     if ([upload canPerformWithActivityItems:items])
@@ -20,6 +21,7 @@ static id GSActivityInit(id object, SEL selector, NSArray *items, NSArray *activ
 }
 __attribute__((constructor)) static void GSLoadJailed(void) {
     @autoreleasepool {
+        GSInstallSideloadAppGroups();
         GSInstallSideloadIdentity();
         GSInstallSideloadKeychain(); // SSO reads its Keychain mode during initialization.
         // LC's guest bundle is resolved lazily on the main queue, after guest setup.
@@ -29,6 +31,7 @@ __attribute__((constructor)) static void GSLoadJailed(void) {
             if (![executable isEqualToString:@"GooglePhotos"])
                 return;
             // Recheck after host frameworks / the LiveContainer guest have initialized.
+            GSInstallSideloadAppGroups();
             GSInstallSideloadIdentity();
             GSInstallSideloadKeychain();
             GSStartAccountConnection();

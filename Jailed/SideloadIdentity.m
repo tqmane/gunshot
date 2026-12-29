@@ -9,14 +9,48 @@ static id (*GSOriginalApplicationIdentifier)(id, SEL);
 static id (*GSOriginalSSOBundleID)(id, SEL);
 static atomic_bool GSApplicationIdentityUsed, GSBundleIdentityUsed;
 
+static BOOL GSMatchesPhotosClient(id client) {
+    if (![client isKindOfClass:NSString.class] || ![client length])
+        return NO;
+    if ([client
+            isEqual:@"278930400967-s7eptfh2d81vvi86kptt63pfa0o5usjt.apps.googleusercontent.com"])
+        return YES;
+    // Discover rotated or future OAuth client IDs directly from Info.plist URL schemes
+    // (com.google.sso.<prefix> / com.googleusercontent.apps.<prefix>) so updates do not
+    // require hardcoding a new client string.
+    id urlTypes = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleURLTypes"];
+    if (![urlTypes isKindOfClass:NSArray.class])
+        return NO;
+    for (id entry in (NSArray *)urlTypes) {
+        if (![entry isKindOfClass:NSDictionary.class])
+            continue;
+        id schemes = ((NSDictionary *)entry)[@"CFBundleURLSchemes"];
+        if (![schemes isKindOfClass:NSArray.class])
+            continue;
+        for (id rawScheme in (NSArray *)schemes) {
+            if (![rawScheme isKindOfClass:NSString.class])
+                continue;
+            NSString *scheme = rawScheme;
+            for (NSString *prefix in @[ @"com.google.sso.", @"com.googleusercontent.apps." ]) {
+                if ([scheme hasPrefix:prefix] && scheme.length > prefix.length) {
+                    NSString *clientPrefix = [scheme substringFromIndex:prefix.length];
+                    NSString *derived =
+                        [clientPrefix stringByAppendingString:@".apps.googleusercontent.com"];
+                    if ([client isEqualToString:derived])
+                        return YES;
+                }
+            }
+        }
+    }
+    return NO;
+}
+
 static id GSApplicationIdentifier(id object, SEL selector) {
     id value = GSOriginalApplicationIdentifier(object, selector);
     if (![value isEqual:GSInstalledBundleID])
         return value;
     id client = ((id(*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(@"clientID"));
-    // This client and its registered callback scheme are shared by both audited IPAs.
-    if (![client
-            isEqual:@"278930400967-s7eptfh2d81vvi86kptt63pfa0o5usjt.apps.googleusercontent.com"])
+    if (!GSMatchesPhotosClient(client))
         return value;
     atomic_store(&GSApplicationIdentityUsed, YES);
     return @"com.google.photos";
@@ -39,23 +73,27 @@ void GSInstallSideloadIdentity(void) {
     @synchronized(NSBundle.class) {
         if (!GSInstalledBundleID)
             GSInstalledBundleID = [identifier copy];
-        Class configuration = NSClassFromString(@"SSOConfiguration");
+        Class configuration = GSPhotosResolveClass(@"SSOConfiguration", @"SSOConfiguration");
         if (!GSOriginalApplicationIdentifier &&
-            GSPhotosHasMethod(configuration, @"applicationIdentifier", "@16@0:8") &&
-            GSPhotosHasMethod(configuration, @"clientID", "@16@0:8")) {
+            GSPhotosHasMethod(configuration, @"applicationIdentifier", "@@:") &&
+            GSPhotosHasMethod(configuration, @"clientID", "@@:")) {
             SEL selector = NSSelectorFromString(@"applicationIdentifier");
-            GSOriginalApplicationIdentifier =
-                (void *)method_getImplementation(class_getInstanceMethod(configuration, selector));
+            Method method = class_getInstanceMethod(configuration, selector);
+            GSOriginalApplicationIdentifier = (void *)method_getImplementation(method);
             // AuthAdvice reads this getter after GIK configuration, including later overrides.
-            class_replaceMethod(configuration, selector, (IMP)GSApplicationIdentifier, "@16@0:8");
+            class_replaceMethod(configuration, selector, (IMP)GSApplicationIdentifier,
+                                method_getTypeEncoding(method));
         }
-        // Optional newer SSO Objective-C entry point; absent in 7.20.2.
-        Class service = NSClassFromString(@"SSOBundleIdServiceImpl");
-        if (!GSOriginalSSOBundleID && GSPhotosHasMethod(service, @"bundleId", "@16@0:8")) {
+        // Optional newer SSO entry point (ObjC or relocated Swift module).
+        Class service = GSPhotosResolveClass(@"SSOBundleIdServiceImpl", @"SSOBundleIdServiceImpl");
+        if (!service)
+            service = GSPhotosResolveClass(nil, @"BundleIdServiceImpl");
+        if (!GSOriginalSSOBundleID && GSPhotosHasMethod(service, @"bundleId", "@@:")) {
             SEL selector = NSSelectorFromString(@"bundleId");
-            GSOriginalSSOBundleID =
-                (void *)method_getImplementation(class_getInstanceMethod(service, selector));
-            class_replaceMethod(service, selector, (IMP)GSSSOBundleID, "@16@0:8");
+            Method method = class_getInstanceMethod(service, selector);
+            GSOriginalSSOBundleID = (void *)method_getImplementation(method);
+            class_replaceMethod(service, selector, (IMP)GSSSOBundleID,
+                                method_getTypeEncoding(method));
         }
     }
 }

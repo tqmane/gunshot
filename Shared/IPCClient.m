@@ -148,8 +148,13 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
             if ([parsed isKindOfClass:NSDictionary.class]) {
                 reachable = YES;
                 stage = "request.rejected";
-                if ([parsed[@"ok"] boolValue])
-                    result = parsed[@"data"] == NSNull.null ? @{} : parsed[@"data"];
+                if ([parsed[@"ok"] boolValue]) {
+                    id payload = parsed[@"data"];
+                    if (payload == NSNull.null || !payload)
+                        result = @{};
+                    else if ([payload isKindOfClass:NSDictionary.class])
+                        result = payload;
+                }
             }
         }
         if (kr == KERN_SUCCESS)

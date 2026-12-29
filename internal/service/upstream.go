@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 var errRemoteComponentExists = backend.ErrGunshotRemoteComponentExists
@@ -17,6 +18,7 @@ func Initialize(root string) (*Engine, error) {
 		return nil, err
 	}
 	if err = backend.LoadConfig(filepath.Join(root, "credentials.json")); err != nil {
+		e.Close()
 		return nil, err
 	}
 	return e, nil
@@ -29,34 +31,23 @@ func accountExists(email string) bool {
 	}
 	return false
 }
-func (e *Engine) accounts(r Request) (any, error) {
+func (e *Engine) connectAccount(r Request) (any, error) {
 	g := &backend.ConfigManager{}
 	switch r.Op {
-	case "accounts":
-		a := g.GetAccounts()
-		return map[string]any{"accounts": a.Accounts, "selected": a.Selected, "nativeAuthorization": e.nativeAuthorization(a.Selected)}, nil
 	case "account_native":
+		var prevID, prevToken string
+		var prevUntil time.Time
 		if e.nativeRelay != nil {
+			prevID, prevToken, prevUntil = e.nativeRelay.snapshot()
 			if err := e.nativeRelay.put(r.NativeID, r.Secret); err != nil {
 				return nil, err
 			}
 		}
 		err := g.AddNativeAccount(r.Account, r.NativeID)
 		if err != nil && e.nativeRelay != nil {
-			e.nativeRelay.clear()
+			e.nativeRelay.restoreIfCurrent(r.NativeID, prevID, prevToken, prevUntil)
 		}
 		return nil, err
-	case "native_bearer":
-		if e.nativeRelay == nil || backend.GunshotNativeAccountID(r.Account) != r.NativeID || r.NativeID == "" {
-			return nil, errRequest
-		}
-		return nil, e.nativeRelay.put(r.NativeID, r.Secret)
-	case "native_bearer_clear":
-		if e.nativeRelay == nil {
-			return nil, errRequest
-		}
-		e.nativeRelay.clear()
-		return nil, nil
 	case "account_add":
 		if len(r.Secret) == 0 || len(r.Secret) > 32768 {
 			return nil, errRequest
@@ -68,6 +59,28 @@ func (e *Engine) accounts(r Request) (any, error) {
 			_, err = g.AddGoogleAccountWithProxy(r.Secret, "")
 		}
 		return nil, err
+	}
+	return nil, errRequest
+}
+func (e *Engine) accounts(r Request) (any, error) {
+	g := &backend.ConfigManager{}
+	switch r.Op {
+	case "accounts":
+		a := g.GetAccounts()
+		return map[string]any{"accounts": a.Accounts, "selected": a.Selected, "nativeAuthorization": e.nativeAuthorization(a.Selected)}, nil
+	case "account_native", "account_add":
+		return e.connectAccount(r)
+	case "native_bearer":
+		if e.nativeRelay == nil || backend.GunshotNativeAccountID(r.Account) != r.NativeID || r.NativeID == "" {
+			return nil, errRequest
+		}
+		return nil, e.nativeRelay.put(r.NativeID, r.Secret)
+	case "native_bearer_clear":
+		if e.nativeRelay == nil {
+			return nil, errRequest
+		}
+		e.nativeRelay.clear()
+		return nil, nil
 	case "account_select":
 		return nil, g.SelectAccount(r.Account)
 	case "account_remove":
@@ -76,9 +89,14 @@ func (e *Engine) accounts(r Request) (any, error) {
 				return nil, errors.New("cancel account jobs first")
 			}
 		}
+		removedID := backend.GunshotNativeAccountID(r.Account)
 		err := g.RemoveCredentials(r.Account)
 		if err == nil && e.nativeRelay != nil {
-			e.nativeRelay.clear()
+			if removedID != "" {
+				e.nativeRelay.clearIf(removedID)
+			} else {
+				e.nativeRelay.clear()
+			}
 		}
 		return nil, err
 	}
@@ -117,7 +135,7 @@ func upload(ctx context.Context, paths []string, account, quality string, cb fun
 	opts.PairLivePhotos = false
 	var primaryKey string
 	var completed int64
-	for _, path := range paths {
+	for i, path := range paths {
 		info, err := os.Stat(path)
 		if err != nil {
 			return "", err
@@ -130,6 +148,9 @@ func upload(ctx context.Context, paths []string, account, quality string, cb fun
 			primaryKey = key
 		}
 		completed += info.Size()
+		if i+1 < len(paths) {
+			cb(Progress{State: "preparing", Uploaded: completed, CommittedIndex: i + 1, CommittedKey: key})
+		}
 	}
 	return primaryKey, nil
 }

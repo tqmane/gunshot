@@ -2,6 +2,36 @@
 #import "GSExporter.h"
 #import "../Shared/IPCProtocol.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <math.h>
+
+static NSTimeInterval GSExportTimeout = 120.0;
+static NSObject *GSExportConfigLock(void) {
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [NSObject new];
+    });
+    return lock;
+}
+void GSSetExportInactivityTimeout(NSTimeInterval seconds) {
+    @synchronized(GSExportConfigLock()) {
+        GSExportTimeout = seconds > 0 ? seconds : 120.0;
+    }
+}
+static NSTimeInterval GSExportTimeoutSeconds(void) {
+    @synchronized(GSExportConfigLock()) {
+        return GSExportTimeout;
+    }
+}
+
+static NSError *GSUnavailableResourceError(NSInteger code) {
+    return [NSError
+        errorWithDomain:@"Gunshot"
+                   code:code
+               userInfo:@{
+                   NSLocalizedDescriptionKey : GSL(@"Original media resources are unavailable.")
+               }];
+}
 
 static PHAssetResource *GSPreferredResource(NSArray<PHAssetResource *> *resources,
                                             NSArray<NSNumber *> *types) {
@@ -60,31 +90,75 @@ static NSArray<NSURL *> *GSWriteCurrentResources(PHAsset *asset, NSURL *director
     if (!chosen.count ||
         ((asset.mediaSubtypes & PHAssetMediaSubtypePhotoLive) && chosen.count != 2)) {
         if (error)
-            *error = [NSError errorWithDomain:@"Gunshot"
-                                         code:2
-                                     userInfo:@{
-                                         NSLocalizedDescriptionKey :
-                                             GSL(@"Original media resources are unavailable.")
-                                     }];
+            *error = GSUnavailableResourceError(2);
         return nil;
     }
     NSMutableArray *files = [NSMutableArray array];
     for (PHAssetResource *r in chosen) {
-        NSURL *url = [directory URLByAppendingPathComponent:r.originalFilename.lastPathComponent];
-        if ([NSFileManager.defaultManager fileExistsAtPath:url.path])
+        NSString *filename = r.originalFilename.lastPathComponent;
+        if (!filename.length) {
+            if (error)
+                *error = GSUnavailableResourceError(2);
             return nil;
+        }
+        NSURL *url = [directory URLByAppendingPathComponent:filename];
+        if ([NSFileManager.defaultManager fileExistsAtPath:url.path]) {
+            if (error)
+                *error = GSUnavailableResourceError(2);
+            return nil;
+        }
         PHAssetResourceRequestOptions *options = [PHAssetResourceRequestOptions new];
         options.networkAccessAllowed = YES;
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        NSObject *stateLock = [NSObject new];
+        __block NSTimeInterval lastActivity = NSProcessInfo.processInfo.systemUptime;
+        __block BOOL finished = NO;
         __block NSError *exportError = nil;
-        [PHAssetResourceManager.defaultManager writeDataForAssetResource:r
-                                                                  toFile:url
-                                                                 options:options
-                                                       completionHandler:^(NSError *e) {
-                                                           exportError = e;
-                                                           dispatch_semaphore_signal(done);
-                                                       }];
-        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        if ([options respondsToSelector:@selector(setProgressHandler:)])
+            options.progressHandler = ^(double progress) {
+                (void)progress;
+                @synchronized(stateLock) {
+                    lastActivity = NSProcessInfo.processInfo.systemUptime;
+                }
+            };
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [PHAssetResourceManager.defaultManager
+            writeDataForAssetResource:r
+                               toFile:url
+                              options:options
+                    completionHandler:^(NSError *e) {
+                        BOOL late = NO;
+                        @synchronized(stateLock) {
+                            if (finished)
+                                late = YES;
+                            else {
+                                finished = YES;
+                                exportError = e;
+                            }
+                        }
+                        if (late) {
+                            [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+                            return;
+                        }
+                        dispatch_semaphore_signal(done);
+                    }];
+        NSTimeInterval timeout = GSExportTimeoutSeconds();
+        NSTimeInterval slice = fmin(0.25, fmax(0.01, timeout / 4.0));
+        BOOL timedOut = NO;
+        while (dispatch_semaphore_wait(
+                   done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(slice * NSEC_PER_SEC))) != 0) {
+            @synchronized(stateLock) {
+                if (finished)
+                    break;
+                if (NSProcessInfo.processInfo.systemUptime - lastActivity >= timeout) {
+                    finished = YES;
+                    timedOut = YES;
+                    exportError = GSUnavailableResourceError(3);
+                    break;
+                }
+            }
+        }
+        if (timedOut)
+            [NSFileManager.defaultManager removeItemAtURL:url error:nil];
         if (exportError) {
             if (error)
                 *error = exportError;
@@ -122,8 +196,11 @@ NSString *GSImportFiles(NSArray<NSURL *> *files, NSString *account, NSString *qu
     for (NSURL *u in files) {
         NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:u.path
                                                                              error:error];
-        if (!attrs || ![attrs[NSFileType] isEqual:NSFileTypeRegular])
+        if (!attrs || ![attrs[NSFileType] isEqual:NSFileTypeRegular]) {
+            if (error && !*error)
+                *error = GSUnavailableResourceError(4);
             return nil;
+        }
         [resources addObject:@{@"name" : u.lastPathComponent, @"size" : attrs[NSFileSize]}];
     }
     NSDictionary *begin = GSRequest(
@@ -146,8 +223,10 @@ NSString *GSImportFiles(NSArray<NSURL *> *files, NSString *account, NSString *qu
     @try {
         for (NSUInteger i = 0; i < files.count; i++) {
             NSFileHandle *f = [NSFileHandle fileHandleForReadingAtPath:files[i].path];
-            if (!f)
+            if (!f) {
+                failure = GSUnavailableResourceError(4);
                 return nil;
+            }
             @try {
                 unsigned long long offset = 0;
                 while (YES) {

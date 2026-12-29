@@ -9,6 +9,22 @@ static NSString *const GSDesignCompatibilityOverride = @"com.apple.SwiftUI.Ignor
 static char GSGlassPairKey;
 static BOOL GSInstalled, GSBootGlassEnabled, GSRestartRequired, GSDesignOverrideApplied;
 static NSHashTable *GSControllers, *GSPairs;
+static Class GSTabControllerCls, GSSegmentedControlCls, GSButtonCls;
+static Class GSGlassTabClass(void) {
+    if (!GSTabControllerCls)
+        GSTabControllerCls = GSGlassTabClass();
+    return GSTabControllerCls;
+}
+static Class GSGlassSegmentClass(void) {
+    if (!GSSegmentedControlCls)
+        GSSegmentedControlCls = GSGlassSegmentClass();
+    return GSSegmentedControlCls;
+}
+static Class GSGlassButtonClass(void) {
+    if (!GSButtonCls)
+        GSButtonCls = GSGlassButtonClass();
+    return GSButtonCls;
+}
 static NSString *GSLastSkip;
 
 @class GSPhotosGlassPair;
@@ -107,8 +123,29 @@ static void GSRefreshOverlayVisibility(GSPhotosGlassPair *pair);
 - (void)forwardSearch;
 @end
 
+static BOOL GSPhotosGlassSupportedOS(void) {
+    if (@available(iOS 26.0, *))
+        return YES;
+    return NO;
+}
+// Lower-bound guard only (no upper cap): pre-7.92 builds such as 7.20.2 were
+// compiled against the iOS 17 SDK without the floating bottom bar, so reject
+// numeric versions < 7.92 before UIApplicationMain consumes IgnoreSolariumOptOut,
+// while allowing 7.92+, 8.4+, 9.x+ and custom non-numeric sideload strings.
+static BOOL GSPhotosGlassVersionBelowMinimumFloor(void) {
+    id raw = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if (![raw isKindOfClass:NSString.class] || ![raw length])
+        return NO;
+    NSString *version = raw;
+    NSRange match = [version rangeOfString:@"^[0-9]+(\\.[0-9]+)+"
+                                   options:NSRegularExpressionSearch];
+    if (match.location == NSNotFound)
+        return NO;
+    NSString *numeric = [version substringWithRange:match];
+    return [numeric compare:@"7.92" options:NSNumericSearch] == NSOrderedAscending;
+}
 static id GSGet(id object, NSString *name) {
-    if (!object || !GSPhotosHasMethod(object_getClass(object), name, "@16@0:8"))
+    if (!object || !GSPhotosHasMethod(object_getClass(object), name, "@@:"))
         return nil;
     return ((id(*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(name));
 }
@@ -119,29 +156,36 @@ static void GSSetInteger(id object, NSString *name, NSInteger value) {
     ((void (*)(id, SEL, NSInteger))objc_msgSend)(object, NSSelectorFromString(name), value);
 }
 BOOL GSPhotosGlassEnabled(void) {
+    if (!GSPhotosGlassSupportedOS())
+        return NO;
     return [NSUserDefaults.standardUserDefaults boolForKey:GSPhotosGlassPreference];
 }
 
-static BOOL GSPhotosGlassHostVersionSupported(void) {
-    if (!GSPhotosHostSupported())
+static NSString *GSUnavailableReason(void);
+
+static BOOL GSPhotosGlassRuntimeSupportedAtBoot(void) {
+    if (!GSPhotosGlassSupportedOS() || !GSPhotosHostSupported() ||
+        GSPhotosGlassVersionBelowMinimumFloor())
         return NO;
-    id version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-    if (![version isKindOfClass:NSString.class] ||
-        [version rangeOfString:@"^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$" options:NSRegularExpressionSearch]
-                .location == NSNotFound)
-        return NO;
-    return [version compare:@"7.92" options:NSNumericSearch] != NSOrderedAscending;
+    // If host classes are already loaded, verify the exact runtime ABI contract;
+    // otherwise allow boot flag setup and re-verify on the main queue once loaded.
+    if (GSGlassTabClass())
+        return GSUnavailableReason() == nil;
+    return YES;
 }
 
 static void GSWriteDesignCompatibilityOverride(BOOL enabled) {
     if (!GSPhotosHostSupported())
         return;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if (@available(iOS 26.0, *)) {
-        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        if (enabled && GSPhotosGlassHostVersionSupported())
+        if (enabled && GSPhotosGlassRuntimeSupportedAtBoot())
             [defaults setBool:YES forKey:GSDesignCompatibilityOverride];
         else
             [defaults removeObjectForKey:GSDesignCompatibilityOverride];
+        [defaults synchronize];
+    } else if ([defaults objectForKey:GSDesignCompatibilityOverride]) {
+        [defaults removeObjectForKey:GSDesignCompatibilityOverride];
         [defaults synchronize];
     }
 }
@@ -154,26 +198,21 @@ static NSString *GSUnavailableReason(void) {
     if (@available(iOS 26.0, *)) {
         if (!GSPhotosHostSupported())
             return @"unsupported_host";
-        id version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        if (![version isKindOfClass:NSString.class] ||
-            [version rangeOfString:@"^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$"
-                           options:NSRegularExpressionSearch]
-                    .location == NSNotFound)
-            return @"unknown_version";
-        if (!GSPhotosGlassHostVersionSupported())
+        if (GSPhotosGlassVersionBelowMinimumFloor())
             return @"requires_photos_7_92";
         for (NSArray *entry in @[
-                 @[ @"PHSTabBarController", @"viewDidLayoutSubviews", @"v16@0:8" ],
-                 @[ @"PHSTabBarController", @"floatingBottomTabBar", @"@16@0:8" ],
-                 @[ @"PHSTabBarController", @"floatingSegmentedControl", @"@16@0:8" ],
-                 @[ @"PHSTabBarController", @"floatingSearchButton", @"@16@0:8" ],
-                 @[ @"PHSSegmentedControl", @"layoutSubviews", @"v16@0:8" ],
-                 @[ @"PHSSegmentedControl", @"numberOfSegments", @"q16@0:8" ],
-                 @[ @"PHSSegmentedControl", @"selectedSegmentIndex", @"q16@0:8" ],
-                 @[ @"PHSSegmentedControl", @"setSelectedSegmentIndex:", @"v24@0:8q16" ],
-                 @[ @"M3CButton", @"layoutSubviews", @"v16@0:8" ]
+                 @[ @"PHSTabBarController", @"viewDidLayoutSubviews", @"v@:" ],
+                 @[ @"PHSTabBarController", @"floatingBottomTabBar", @"@@:" ],
+                 @[ @"PHSTabBarController", @"floatingSegmentedControl", @"@@:" ],
+                 @[ @"PHSTabBarController", @"floatingSearchButton", @"@@:" ],
+                 @[ @"PHSSegmentedControl", @"layoutSubviews", @"v@:" ],
+                 @[ @"PHSSegmentedControl", @"numberOfSegments", @"q@:" ],
+                 @[ @"PHSSegmentedControl", @"selectedSegmentIndex", @"q@:" ],
+                 @[ @"PHSSegmentedControl", @"setSelectedSegmentIndex:", @"v@:q" ],
+                 @[ @"M3CButton", @"layoutSubviews", @"v@:" ]
              ])
-            if (!GSPhotosHasMethod(NSClassFromString(entry[0]), entry[1], [entry[2] UTF8String]))
+            if (!GSPhotosHasMethod(GSPhotosResolveClass(entry[0], entry[0]), entry[1],
+                                   [entry[2] UTF8String]))
                 return [NSString stringWithFormat:@"missing_contract:%@.%@", entry[0], entry[1]];
         Class tabClass = NSClassFromString(@"UITab"),
               searchTabClass = NSClassFromString(@"UISearchTab");
@@ -342,7 +381,7 @@ static UIViewController *GSNewClearTabController(id tab) {
 }
 
 static UITabBarController *GSCreateNativeTabController(GSPhotosGlassPair *pair) {
-    if (@available(iOS 18.0, *)) {
+    if (@available(iOS 26.0, *)) {
         NSArray<NSString *> *titles = GSTabTitles(pair.segments);
         NSArray<NSString *> *symbols =
             @[ @"photo.on.rectangle.angled", @"rectangle.stack", @"plus.circle" ];
@@ -608,9 +647,8 @@ static void GSUpdateController(UIViewController *controller) {
     }
     GSRestore(previous);
     if (![bar isKindOfClass:UIStackView.class] || ![segments isKindOfClass:UIControl.class] ||
-        ![segments isKindOfClass:NSClassFromString(@"PHSSegmentedControl")] ||
-        ![search isKindOfClass:UIButton.class] ||
-        ![search isKindOfClass:NSClassFromString(@"M3CButton")] || !bar.superview ||
+        ![segments isKindOfClass:GSGlassSegmentClass()] || ![search isKindOfClass:UIButton.class] ||
+        ![search isKindOfClass:GSGlassButtonClass()] || !bar.superview ||
         segments.superview != bar || search.superview != bar ||
         ![bar.arrangedSubviews containsObject:segments] ||
         ![bar.arrangedSubviews containsObject:search]) {
@@ -650,8 +688,7 @@ static void GSVisitController(UIViewController *controller, NSMutableSet *seen) 
     if (!controller || [seen containsObject:controller])
         return;
     [seen addObject:controller];
-    if (controller.isViewLoaded &&
-        [controller isKindOfClass:NSClassFromString(@"PHSTabBarController")])
+    if (controller.isViewLoaded && [controller isKindOfClass:GSGlassTabClass()])
         GSUpdateController(controller);
     for (UIViewController *child in controller.childViewControllers)
         GSVisitController(child, seen);
@@ -676,8 +713,14 @@ static IMP GSHook(Class cls, NSString *name, IMP replacement) {
     return original;
 }
 void GSInstallPhotosGlass(void) {
+    if (!GSPhotosGlassSupportedOS())
+        return;
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (GSDesignOverrideApplied && !GSPhotosGlassAvailable()) {
+                GSWriteDesignCompatibilityOverride(NO);
+                GSDesignOverrideApplied = NO;
+            }
             GSInstallPhotosGlass();
         });
         return;
@@ -686,7 +729,7 @@ void GSInstallPhotosGlass(void) {
         return;
     GSControllers = NSHashTable.weakObjectsHashTable;
     GSPairs = NSHashTable.weakObjectsHashTable;
-    Class cls = NSClassFromString(@"PHSTabBarController");
+    Class cls = GSGlassTabClass();
     SEL controllerLayoutSel = @selector(viewDidLayoutSubviews);
     IMP controllerLayout =
         method_getImplementation(class_getInstanceMethod(cls, controllerLayoutSel));
@@ -695,7 +738,7 @@ void GSInstallPhotosGlass(void) {
                ((void (*)(id, SEL))controllerLayout)(controller, controllerLayoutSel);
                GSUpdateController(controller);
            }));
-    cls = NSClassFromString(@"PHSSegmentedControl");
+    cls = GSGlassSegmentClass();
     SEL segmentLayoutSel = @selector(layoutSubviews);
     IMP segmentLayout = method_getImplementation(class_getInstanceMethod(cls, segmentLayoutSel));
     GSHook(cls, @"layoutSubviews", imp_implementationWithBlock(^(UIView *view) {
@@ -711,7 +754,7 @@ void GSInstallPhotosGlass(void) {
                if (pair && !pair.changing)
                    GSSyncTabSelection(pair);
            }));
-    cls = NSClassFromString(@"M3CButton");
+    cls = GSGlassButtonClass();
     SEL buttonLayoutSel = @selector(layoutSubviews);
     IMP buttonLayout = method_getImplementation(class_getInstanceMethod(cls, buttonLayoutSel));
     GSHook(cls, @"layoutSubviews", imp_implementationWithBlock(^(UIView *button) {
@@ -722,6 +765,8 @@ void GSInstallPhotosGlass(void) {
     GSDiscoverControllers();
 }
 void GSSetPhotosGlass(BOOL enabled) {
+    if (!GSPhotosGlassSupportedOS())
+        return;
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{
             GSSetPhotosGlass(enabled);
@@ -768,12 +813,16 @@ NSDictionary *GSPhotosGlassSnapshot(void) {
 }
 __attribute__((constructor)) static void GSLoadPhotosGlass(void) {
     @autoreleasepool {
+        if (!GSPhotosGlassSupportedOS()) {
+            GSWriteDesignCompatibilityOverride(NO);
+            return;
+        }
         GSBootGlassEnabled =
             [NSUserDefaults.standardUserDefaults boolForKey:GSDesignCompatibilityOverride];
         GSDesignOverrideApplied = GSBootGlassEnabled;
         if (!GSPhotosHostSupported())
             return;
-        GSBootGlassEnabled = GSPhotosGlassEnabled() && GSPhotosGlassHostVersionSupported();
+        GSBootGlassEnabled = GSPhotosGlassEnabled() && GSPhotosGlassRuntimeSupportedAtBoot();
         GSWriteDesignCompatibilityOverride(GSBootGlassEnabled);
         GSDesignOverrideApplied = GSBootGlassEnabled;
         [NSNotificationCenter.defaultCenter

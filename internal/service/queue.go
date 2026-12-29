@@ -33,27 +33,32 @@ func (e *Engine) Tick() {
 		if e.nativeAuthorization(j.Account) == "waiting" {
 			continue
 		}
+		startIdx := min(max(j.CompletedResources, 0), len(j.Resources)-1)
+		var baseUploaded int64
+		for i := 0; i < startIdx; i++ {
+			baseUploaded += j.Resources[i].Size
+		}
 		j.State = "preparing"
 		if j.Quality == "original" {
 			j.OriginalPolicy = 1
 		}
 		j.Attempts++
-		j.Uploaded = 0
+		j.Uploaded = baseUploaded
 		j.Error = ""
 		if e.save() != nil {
 			return
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		e.active[j.ID] = cancel
-		paths := make([]string, 0, len(j.Resources))
-		for _, f := range j.Resources {
+		paths := make([]string, 0, len(j.Resources)-startIdx)
+		for _, f := range j.Resources[startIdx:] {
 			paths = append(paths, filepath.Join(e.jobDir(j.ID), f.Name))
 		}
 		e.wg.Add(1)
-		go e.execute(ctx, *j, paths)
+		go e.execute(ctx, *j, paths, startIdx, baseUploaded)
 	}
 }
-func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
+func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string, startIdx int, baseUploaded int64) {
 	defer e.wg.Done()
 	key, err := e.runner(ctx, paths, snapshot.Account, snapshot.Quality, func(p Progress) {
 		e.mu.Lock()
@@ -63,16 +68,28 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 			return
 		}
 		old := j.State
+		oldCompleted := j.CompletedResources
 		if p.State == "uploading" || p.State == "committing" || p.State == "preparing" {
 			j.State = p.State
 		}
-		j.Uploaded = p.Uploaded
-		if p.Total > 0 {
-			j.Total = p.Total
+		if p.CommittedIndex > 0 {
+			next := min(startIdx+p.CommittedIndex, len(j.Resources))
+			if next > j.CompletedResources {
+				j.CompletedResources = next
+			}
+			if j.MediaKey == "" && p.CommittedKey != "" {
+				j.MediaKey = p.CommittedKey
+			}
 		}
-		// Byte progress stays in memory; durable phase transitions protect crash recovery.
-		if old != j.State && e.save() != nil {
-			e.active[j.ID]()
+		j.Uploaded = baseUploaded + p.Uploaded
+		if p.Total > 0 {
+			j.Total = baseUploaded + p.Total
+		}
+		// Byte progress stays in memory; durable phase/resource transitions protect crash recovery.
+		if (old != j.State || oldCompleted != j.CompletedResources) && e.save() != nil {
+			if cancel := e.active[j.ID]; cancel != nil {
+				cancel()
+			}
 		}
 	})
 	e.mu.Lock()
@@ -86,7 +103,10 @@ func (e *Engine) execute(ctx context.Context, snapshot Job, paths []string) {
 	case err == nil && key != "":
 		e.state.CompletionRevision++
 		j.State = "completed"
-		j.MediaKey = key
+		if j.MediaKey == "" {
+			j.MediaKey = key
+		}
+		j.CompletedResources = len(j.Resources)
 		j.Uploaded = j.Total
 		j.Error = ""
 	case errors.Is(err, errRemoteComponentExists):

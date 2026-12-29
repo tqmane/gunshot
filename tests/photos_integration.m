@@ -558,11 +558,31 @@ int main(void) {
         BuildRow();
         assert([[row renderedSubtitle] isEqual:SaverText]);
         details.isBackedUp = YES;
-        // Outside any factory the initializer is untouched.
+        // Draining an inner autorelease pool must keep ARC +1 init ownership valid and deallocate cleanly.
+        __weak PHSOneUpInfoPanelDetailsStackViewModel *weakInitRow = nil;
+        @autoreleasepool {
+            PHSOneUpInfoPanelDetailsStackViewModel *retainedRow = nil;
+            @autoreleasepool {
+                details.detailsStackViewModels = [NSMutableArray array];
+                retainedRow = [details createBackupViewModel:nil
+                                                   mediaItem:nil
+                                                 serverPhoto:photo
+                                                  localAsset:nil
+                                                 storeResult:nil];
+                weakInitRow = retainedRow;
+                details.detailsStackViewModels = nil;
+            }
+            assert(retainedRow != nil &&
+                   [[retainedRow renderedSubtitle]
+                       isEqual:GSL(@"Original quality (original data available)")]);
+        }
+        row = nil;
+        assert(weakInitRow == nil);
+        // Outside any factory the initializer is untouched (GSScopeController cleared on scope exit).
         PHSOneUpInfoPanelDetailsStackViewModel *loose =
             [[PHSOneUpInfoPanelDetailsStackViewModel alloc] initWithTitle:@"x" subtitle:SaverText];
         assert([[loose renderedSubtitle] isEqual:SaverText] &&
-               Count(@"initCorrected.subtitle") == initFixes + 1);
+               Count(@"initCorrected.subtitle") == initFixes + 2);
         // No / partial / not backed up leave the native row and never override the policy.
         // The photo sits on the saver policy so the native row wording is saver.
         photo.storagePolicy = 1;

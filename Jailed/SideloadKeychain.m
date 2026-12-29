@@ -13,10 +13,10 @@ void GSInstallSideloadKeychain(void) {
     const char *liveContainer = getenv("LC_HOME_PATH");
     if ((liveContainer && *liveContainer) || !GSPhotosHostSupported())
         return;
-    Class configuration = NSClassFromString(@"SSOConfiguration");
-    Class helper = NSClassFromString(@"SSOKeychainHelper");
-    if (!GSPhotosHasMethod(configuration, @"usePrivateKeychain", "B16@0:8") ||
-        !GSPhotosHasMethod(object_getClass(helper), @"sharedAccessGroup", "@16@0:8"))
+    Class configuration = GSPhotosResolveClass(@"SSOConfiguration", @"SSOConfiguration");
+    Class helper = GSPhotosResolveClass(@"SSOKeychainHelper", @"SSOKeychainHelper");
+    if (!GSPhotosHasMethod(configuration, @"usePrivateKeychain", "B@:") ||
+        !GSPhotosHasMethod(object_getClass(helper), @"sharedAccessGroup", "@@:"))
         return;
     @synchronized(configuration) {
         static BOOL installed = NO;
@@ -45,8 +45,10 @@ void GSInstallSideloadKeychain(void) {
         if (SecItemCopyMatching((__bridge CFDictionaryRef)query, NULL) != errSecMissingEntitlement)
             return;
         // The signed app lacks this shared group. Use SSO's own private mode.
+        Method method =
+            class_getInstanceMethod(configuration, NSSelectorFromString(@"usePrivateKeychain"));
         class_replaceMethod(configuration, NSSelectorFromString(@"usePrivateKeychain"),
-                            (IMP)GSUsePrivateKeychain, "B16@0:8");
+                            (IMP)GSUsePrivateKeychain, method_getTypeEncoding(method));
         installed = YES;
     }
 }

@@ -2,13 +2,18 @@
 #import "../Shared/IPCProtocol.h"
 #import <UIKit/UIKit.h>
 #import <Network/Network.h>
+#include <stdatomic.h>
 #import "libgotohp.h"
 #import "../Native/GSNativeAccount.h"
 
-// No external IPC in the jailed host. SSO can wait on main, so runtime snapshots
-// must never wait on the core queue (including when exporting diagnostics).
-static dispatch_queue_t GSCoreQueue;
-static BOOL GSReady;
+// No external IPC in the jailed host. SSO can wait on main (GSNativeBearer),
+// so requests must never block behind a single global queue holding an in-flight
+// native authorization callback, and transient early filesystem protection failures
+// must remain retryable instead of permanently locking out initialization.
+static dispatch_queue_t GSConditionsQueue;
+static NSLock *GSInitLock;
+static NSLock *GSConditionsLock;
+static atomic_bool GSReady;
 static nw_path_monitor_t GSMonitor;
 static NSLock *GSStateLock;
 static NSMutableDictionary *GSState;
@@ -16,6 +21,10 @@ static void GSStateInitialize(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         GSStateLock = [NSLock new];
+        GSInitLock = [NSLock new];
+        GSConditionsLock = [NSLock new];
+        GSConditionsQueue =
+            dispatch_queue_create("dev.tqmane.gunshot.conditions", DISPATCH_QUEUE_SERIAL);
         GSState = [@{
             @"coreReady" : @NO,
             @"conditionsAccepted" : @NO,
@@ -54,25 +63,36 @@ static NSDictionary *GSCall(NSDictionary *request, const char *role) {
     id parsed = [NSJSONSerialization JSONObjectWithData:reply options:0 error:nil];
     if (![parsed isKindOfClass:NSDictionary.class] || ![parsed[@"ok"] boolValue])
         return nil;
-    return parsed[@"data"] == NSNull.null ? @{} : parsed[@"data"];
+    id payload = parsed[@"data"];
+    if (payload == NSNull.null || !payload)
+        return @{};
+    return [payload isKindOfClass:NSDictionary.class] ? payload : nil;
 }
 static void GSConditions(void) {
-    NSDictionary *state = GSEmbeddedRuntimeSnapshot();
-    if (!GSReady)
+    if (!atomic_load(&GSReady))
         return;
-    // ObjC relational/logical expressions have type int: @(a && b) becomes JSON
-    // 1/0, which Go correctly rejects for a bool field. Always box real booleans.
-    NSDictionary *result = GSCall(
-        @{
-            @"op" : @"conditions",
-            @"online" : ([state[@"foreground"] boolValue] && [state[@"networkOnline"] boolValue])
-                ? @YES
-                : @NO,
-            @"wifi" : [state[@"wifi"] boolValue] ? @YES : @NO,
-            @"charging" : [state[@"charging"] boolValue] ? @YES : @NO
-        },
-        "daemon");
-    GSRecord(@{@"conditionsAccepted" : result ? @YES : @NO});
+    [GSConditionsLock lock];
+    @try {
+        if (!atomic_load(&GSReady))
+            return;
+        NSDictionary *state = GSEmbeddedRuntimeSnapshot();
+        // ObjC relational/logical expressions have type int: @(a && b) becomes JSON
+        // 1/0, which Go correctly rejects for a bool field. Always box real booleans.
+        NSDictionary *result = GSCall(
+            @{
+                @"op" : @"conditions",
+                @"online" :
+                        ([state[@"foreground"] boolValue] && [state[@"networkOnline"] boolValue])
+                    ? @YES
+                    : @NO,
+                @"wifi" : [state[@"wifi"] boolValue] ? @YES : @NO,
+                @"charging" : [state[@"charging"] boolValue] ? @YES : @NO
+            },
+            "daemon");
+        GSRecord(@{@"conditionsAccepted" : result ? @YES : @NO});
+    } @finally {
+        [GSConditionsLock unlock];
+    }
 }
 static void GSSampleApplication(void) {
     // Scene lifecycle matters for scene-based hosts and container guests. Inactive
@@ -92,38 +112,16 @@ static void GSSampleApplication(void) {
             ? @YES
             : @NO
     });
-    dispatch_async(GSCoreQueue, ^{
-        GSConditions();
+    dispatch_async(GSConditionsQueue, ^{
+        @autoreleasepool {
+            GSConditions();
+        }
     });
 }
-static void GSStart(void) {
+static void GSInstallMonitors(void) {
+    GSStateInitialize();
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        GSStateInitialize();
-        GSCoreQueue = dispatch_queue_create("dev.tqmane.gunshot.embedded", DISPATCH_QUEUE_SERIAL);
-        NSURL *support =
-            [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
-                                                 inDomains:NSUserDomainMask]
-                .firstObject;
-        NSURL *root = [support URLByAppendingPathComponent:@"GoToHP" isDirectory:YES];
-        dispatch_async(GSCoreQueue, ^{
-            if (!root ||
-                ![NSFileManager.defaultManager
-                           createDirectoryAtURL:root
-                    withIntermediateDirectories:YES
-                                     attributes:@{
-                                         NSFilePosixPermissions : @0700,
-                                         NSFileProtectionKey :
-                                             NSFileProtectionCompleteUntilFirstUserAuthentication
-                                     }
-                                          error:nil])
-                return;
-            [root setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-            GunshotSetHostBearerProvider((uintptr_t)&GSNativeBearer);
-            GSReady = GunshotInitialize((char *)root.path.UTF8String) == 0;
-            GSRecord(@{@"coreReady" : @(GSReady)});
-            GSConditions();
-        });
         dispatch_async(dispatch_get_main_queue(), ^{
             UIDevice.currentDevice.batteryMonitoringEnabled = YES;
             for (NSString *name in @[
@@ -152,8 +150,10 @@ static void GSStart(void) {
                 @"networkOnline" : status == nw_path_status_satisfied ? @YES : @NO,
                 @"wifi" : @(nw_path_uses_interface_type(path, nw_interface_type_wifi))
             });
-            dispatch_async(GSCoreQueue, ^{
-                GSConditions();
+            dispatch_async(GSConditionsQueue, ^{
+                @autoreleasepool {
+                    GSConditions();
+                }
             });
         });
         // Do not starve path callbacks behind SSO / Google endpoint validation.
@@ -162,22 +162,52 @@ static void GSStart(void) {
         nw_path_monitor_start(GSMonitor);
     });
 }
+static BOOL GSEnsureCoreReady(void) {
+    GSInstallMonitors();
+    if (atomic_load(&GSReady))
+        return YES;
+    [GSInitLock lock];
+    BOOL ready = atomic_load(&GSReady);
+    if (!ready) {
+        NSURL *support =
+            [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                 inDomains:NSUserDomainMask]
+                .firstObject;
+        NSURL *root = [support URLByAppendingPathComponent:@"GoToHP" isDirectory:YES];
+        if (root &&
+            [NSFileManager.defaultManager
+                       createDirectoryAtURL:root
+                withIntermediateDirectories:YES
+                                 attributes:@{
+                                     NSFilePosixPermissions : @0700,
+                                     NSFileProtectionKey :
+                                         NSFileProtectionCompleteUntilFirstUserAuthentication
+                                 }
+                                      error:nil]) {
+            [root setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+            GunshotSetHostBearerProvider((uintptr_t)&GSNativeBearer);
+            ready = GunshotInitialize((char *)root.path.UTF8String) == 0;
+            atomic_store(&GSReady, ready);
+            GSRecord(@{@"coreReady" : @(ready)});
+        }
+    }
+    [GSInitLock unlock];
+    if (ready)
+        GSConditions();
+    return ready;
+}
 NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
-    GSStart();
     // Repair missed lifecycle notifications when a settings page starts polling.
+    GSInstallMonitors();
     if (NSThread.isMainThread)
         GSSampleApplication();
     else
         dispatch_async(dispatch_get_main_queue(), ^{
             GSSampleApplication();
         });
-    __block NSDictionary *result = nil;
-    dispatch_sync(GSCoreQueue, ^{
-        if (!GSReady)
-            return;
-        NSString *op = request[@"op"];
-        if ([op isEqual:@"conditions"])
-            return;
+    NSDictionary *result = nil;
+    NSString *op = request[@"op"];
+    if (GSEnsureCoreReady() && ![op isEqual:@"conditions"]) {
         GSConditions();
         BOOL native = [op isEqual:@"account_native"];
         if (native)
@@ -190,7 +220,7 @@ NSDictionary *GSRequest(NSDictionary *request, NSError **error) {
             GSRecord(@{@"uploadSummary" : result});
         if (native)
             GSRecord(@{@"authorization" : result ? @"validated" : @"failed"});
-    });
+    }
     if (!result && error)
         *error = [NSError
             errorWithDomain:@"Gunshot"

@@ -3,7 +3,7 @@ ARCHS = arm64
 include $(THEOS)/makefiles/common.mk
 include ../sources.mk
 LIBRARY_NAME = GunshotJailed
-GunshotJailed_FILES = Hooks.m EmbeddedService.m SideloadKeychain.m SideloadIdentity.m $(addprefix ../,$(filter-out Native/GSNativeRelay.m,$(GUNSHOT_HOST_FILES)))
+GunshotJailed_FILES = Hooks.m EmbeddedService.m SideloadKeychain.m SideloadIdentity.m SideloadAppGroups.m $(addprefix ../,$(filter-out Native/GSNativeRelay.m,$(GUNSHOT_HOST_FILES)))
 GunshotJailed_CFLAGS = -fobjc-arc -DGS_JAILED=1 -I../Shared -I../.build
 GunshotJailed_FRAMEWORKS = UIKit Foundation CoreGraphics Photos PhotosUI Network Security CoreFoundation LocalAuthentication UniformTypeIdentifiers
 GunshotJailed_LIBRARIES = resolv

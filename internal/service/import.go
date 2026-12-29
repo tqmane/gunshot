@@ -130,7 +130,7 @@ func (e *Engine) seal(j *Job) (any, error) {
 		if j.Quality == "original" && old.State == "completed" && old.OriginalPolicy == 0 {
 			continue
 		}
-		if old.ID != j.ID && old.Fingerprint == fingerprint && old.State != "cancelled" {
+		if old.ID != j.ID && old.Fingerprint == fingerprint && old.State != "cancelled" && old.State != "failed" {
 			j.State = "cancelled"
 			if err := e.save(); err != nil {
 				return nil, err
