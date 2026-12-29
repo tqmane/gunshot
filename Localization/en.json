@@ -134,5 +134,8 @@
   "Upload all accessible photos and videos": "Upload all accessible photos and videos",
   "Add %lu items to the queue? Originals are prepared one at a time. Keep the app open.": "Add %lu items to the queue? Originals are prepared one at a time. Keep the app open.",
   "No accessible photos in this album. Check photo permissions.": "No accessible photos in this album. Check photo permissions.",
-  "Developer": "Developer"
+  "Developer": "Developer",
+  "Auto-dim screen": "Auto-dim screen",
+  "While uploads run, lower the brightness and cover the screen with black after 30 seconds without touches. Tap anywhere to wake.": "While uploads run, lower the brightness and cover the screen with black after 30 seconds without touches. Tap anywhere to wake.",
+  "Backing up · Tap anywhere to wake": "Backing up · Tap anywhere to wake"
 }

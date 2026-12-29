@@ -19,6 +19,7 @@
 #import "../Native/GSBackupRequests.h"
 #import "../Native/GSPhotosIntegration.h"
 #import "../Native/GSUploadMonitor.h"
+#import "../Native/GSKeepAwake.h"
 #import "../Shared/IPCProtocol.h"
 #import <PhotosUI/PhotosUI.h>
 #import <objc/runtime.h>
@@ -354,7 +355,7 @@
     if (GSIsGooglePhotos())
         [groups addObject:@{
             @"title" : GSL(@"Google Photos integration"),
-            @"rows" : @[ @10 ],
+            @"rows" : @[ @10, @20 ],
             @"footer" : GS_BACKUP_HELP
         }];
     [groups addObject:@{@"title" : GSL(@"Queue management"), @"rows" : @[ @8, @9 ]}];
@@ -435,6 +436,8 @@
         return GSUnlimitedStorageEnabled();
     if (control == 19)
         return GSPhotosGlassEnabled();
+    if (control == 20)
+        return GSBackupDimmingEnabled();
     return [self.options[@[ @"wifiOnly", @"chargingOnly", @"paused" ][control - 3]] boolValue];
 }
 - (void)controlSwitchChanged:(UISwitch *)toggle {
@@ -442,6 +445,11 @@
     BOOL desired = toggle.on;
     if (control == 19) {
         GSSetPhotosGlass(desired);
+        [self reloadTablePreservingPosition];
+        return;
+    }
+    if (control == 20) {
+        GSSetBackupDimming(desired);
         [self reloadTablePreservingPosition];
         return;
     }
@@ -535,7 +543,8 @@
             GSL(@"Show unlimited storage"),
             GSL(@"Choose album"),
             GSL(@"Stop preparing"),
-            @"Google Photos · Liquid Glass"
+            @"Google Photos · Liquid Glass",
+            GSL(@"Auto-dim screen")
         ];
         NSArray *icons = @[
             @"photo",
@@ -557,7 +566,8 @@
             @"cloud",
             @"rectangle.stack",
             @"stop.circle",
-            @"rectangle.bottomhalf.inset.filled"
+            @"rectangle.bottomhalf.inset.filled",
+            @"sun.min"
         ];
         cell.textLabel.text = titles[control];
         cell.imageView.image = [UIImage systemImageNamed:icons[control]];
@@ -599,7 +609,7 @@
         if (control == 7)
             cell.textLabel.textColor = UIColor.systemRedColor;
         if ((control >= 3 && control <= 5) || control == 10 || control == 11 || control == 16 ||
-            control == 19) {
+            control == 19 || control == 20) {
             UISwitch *toggle = (UISwitch *)cell.accessoryView;
             if (!toggle) {
                 toggle = [UISwitch new];
@@ -613,7 +623,8 @@
             toggle.tag = control;
             toggle.accessibilityLabel = titles[control];
             toggle.onTintColor = tableView.tintColor;
-            toggle.enabled = control == 19 ? GSPhotosGlassAvailable()
+            toggle.enabled = control == 20   ? YES
+                             : control == 19 ? GSPhotosGlassAvailable()
                              : control == 16
                                  ? GSUnlimitedStorageAvailable()
                                  : !self.busy && (control == 10   ? GSNativeRoutingAvailable()
@@ -630,6 +641,10 @@
                     : GSL(@"Liquid Glass for the bottom bar and search button. Requires iOS 26 or "
                           @"later.");
         }
+        if (control == 20)
+            cell.detailTextLabel.text = GSL(
+                @"While uploads run, lower the brightness and cover the screen with black after "
+                @"30 seconds without touches. Tap anywhere to wake.");
         if (control == 16 && !GSUnlimitedStorageAvailable())
             cell.detailTextLabel.text = GSL(@"Unavailable in this version");
         if (control == 10 && !GSNativeRoutingAvailable())
@@ -987,7 +1002,7 @@
         [self exportUploadDiagnostics];
         return;
     }
-    if (control == 16 || control == 19)
+    if (control == 16 || control == 19 || control == 20)
         return;
     if (control == 18) {
         GSStopBatchImport(NO);

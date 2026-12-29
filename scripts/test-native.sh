@@ -41,6 +41,8 @@ if [[ ${1:-all} == jailbreak || ${1:-all} == all ]]; then
   .build/daemon-backup-legacy-test
   clang -fobjc-arc -framework Foundation -Itests/native-shims Native/GSNativeAccount.m Native/GSUploadMonitor.m Native/GSPhotosIntegration.m tests/upload_monitor.m -o .build/upload-monitor-test
   .build/upload-monitor-test
+  clang -fobjc-arc -DGS_DIM_DELAY=0.05 -framework Foundation Native/GSKeepAwake.m tests/keep_awake.m -o .build/keep-awake-test
+  .build/keep-awake-test
 fi
 
 if [[ ${1:-all} == jailed || ${1:-all} == all ]]; then

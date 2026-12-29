@@ -134,5 +134,8 @@
   "Upload all accessible photos and videos": "アクセス可能な写真・動画をまとめてアップロード",
   "Add %lu items to the queue? Originals are prepared one at a time. Keep the app open.": "%lu 件をキューに追加しますか？原本を1件ずつ準備します。アプリを開いたままにしてください。",
   "No accessible photos in this album. Check photo permissions.": "このアルバムにアクセス可能な写真がありません。写真のアクセス権を確認してください。",
-  "Developer": "開発者"
+  "Developer": "開発者",
+  "Auto-dim screen": "バックアップ中に画面を暗くする",
+  "While uploads run, lower the brightness and cover the screen with black after 30 seconds without touches. Tap anywhere to wake.": "アップロード中に 30 秒間操作がないと、輝度を下げて画面を黒で覆います。タップで復帰します。",
+  "Backing up · Tap anywhere to wake": "バックアップ中 · タップして復帰"
 }
