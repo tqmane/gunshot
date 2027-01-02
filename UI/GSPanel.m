@@ -128,9 +128,9 @@
         [UIAlertController alertControllerWithTitle:GSL(@"Language")
                                             message:nil
                                      preferredStyle:UIAlertControllerStyleActionSheet];
-    NSArray *codes = @[ @"system", @"ja", @"zh-hans", @"vi", @"en" ], *names = @[
+    NSArray *codes = @[ @"system", @"ja", @"zh-hans", @"vi", @"ar", @"en" ], *names = @[
         GSL(@"System default"), GSL(@"Japanese"), GSL(@"Simplified Chinese"), GSL(@"Vietnamese"),
-        @"English"
+        @"العربية", @"English"
     ];
     for (NSUInteger i = 0; i < codes.count; i++) {
         NSString *code = codes[i];
@@ -580,6 +580,7 @@
                 @"ja" : GSL(@"Japanese"),
                 @"zh-hans" : GSL(@"Simplified Chinese"),
                 @"vi" : GSL(@"Vietnamese"),
+                @"ar" : @"العربية",
                 @"en" : @"English"
             };
             cell.detailTextLabel.text = names[code] ?: @"English";
